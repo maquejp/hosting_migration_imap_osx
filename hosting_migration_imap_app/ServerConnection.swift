@@ -1,0 +1,30 @@
+//
+//  ServerConnection.swift
+//  hosting_migration_imap_app
+//
+
+import Foundation
+
+/// Host and port settings for a single mail server.
+struct ServerConnection {
+    var host: String = ""
+    var port: String = PortOption.imaps.value
+}
+
+/// A port choice offered in the server port picker.
+struct PortOption: Hashable, Identifiable {
+    let value: String
+    let label: String
+
+    var id: String { value }
+
+    static let imaps = PortOption(value: "993", label: "993 — IMAPS (IMAP over SSL/TLS)")
+
+    static let all: [PortOption] = [
+        PortOption(value: "143", label: "143 — IMAP (plain / STARTTLS)"),
+        imaps,
+        PortOption(value: "465", label: "465 — SMTPS (SMTP over SSL/TLS)"),
+        PortOption(value: "587", label: "587 — SMTP (submission / STARTTLS)"),
+        PortOption(value: "25", label: "25 — SMTP (standard)")
+    ]
+}
