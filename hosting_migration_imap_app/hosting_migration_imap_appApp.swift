@@ -10,8 +10,9 @@ import SwiftUI
 @main
 struct hosting_migration_imap_appApp: App {
     var body: some Scene {
-        WindowGroup {
+        WindowGroup("IMAP Hosting Migration") {
             ContentView()
         }
+        .windowResizability(.contentSize)
     }
 }
