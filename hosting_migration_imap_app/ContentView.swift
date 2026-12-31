@@ -13,6 +13,16 @@ struct ContentView: View {
     @State private var sourceAccount = AccountCredentials()
     @State private var destinationAccount = AccountCredentials()
 
+    /// Whether all required fields are valid and ready to proceed.
+    private var canProceed: Bool {
+        HostValidator.isValidHost(source.host)
+            && HostValidator.isValidHost(destination.host)
+            && EmailValidator.isValidEmail(sourceAccount.email)
+            && EmailValidator.isValidEmail(destinationAccount.email)
+            && !sourceAccount.password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !destinationAccount.password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             AppBannerView()
@@ -35,6 +45,19 @@ struct ContentView: View {
                 .padding(24)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+
+            Divider()
+
+            HStack {
+                Spacer()
+                Button("Proceed") {
+                    // TODO: Start the migration.
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!canProceed)
+            }
+            .padding(24)
         }
         .frame(width: 1024, height: 768, alignment: .top)
     }
