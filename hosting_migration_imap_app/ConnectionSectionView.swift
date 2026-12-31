@@ -2,6 +2,8 @@
 //  ConnectionSectionView.swift
 //  hosting_migration_imap_app
 //
+//  Created by Jean-Philippe Maquestiaux on 31/12/2026.
+//
 
 import SwiftUI
 
