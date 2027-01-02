@@ -11,8 +11,14 @@ import SwiftUI
 struct ValidatedTextField: View {
     let placeholder: String
     @Binding var text: String
+    /// A message when the current text is invalid, or nil when it is valid.
     let errorMessage: String?
-    let onEdit: () -> Void
+
+    @State private var hasBeenEdited = false
+
+    private var visibleErrorMessage: String? {
+        hasBeenEdited ? errorMessage : nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -20,16 +26,19 @@ struct ValidatedTextField: View {
                 .textFieldStyle(.roundedBorder)
                 .onChange(of: text) { _, _ in
                     // Validate while typing as soon as the user starts entering a value.
-                    onEdit()
+                    hasBeenEdited = true
                 }
-                .onSubmit(onEdit)
+                .onSubmit {
+                    // Also mark as validated when the user commits the field.
+                    hasBeenEdited = true
+                }
                 .overlay {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .stroke(errorMessage == nil ? Color.clear : .red, lineWidth: 2)
+                        .stroke(visibleErrorMessage == nil ? Color.clear : .red, lineWidth: 2)
                 }
 
-            if let errorMessage {
-                Label(errorMessage, systemImage: "exclamationmark.circle.fill")
+            if let visibleErrorMessage {
+                Label(visibleErrorMessage, systemImage: "exclamationmark.circle.fill")
                     .font(.caption)
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)

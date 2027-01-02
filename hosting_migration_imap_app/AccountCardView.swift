@@ -13,12 +13,11 @@ struct AccountCardView: View {
     let systemImage: String
 
     @Binding var account: AccountCredentials
-    @State private var hasEditedEmail = false
     @State private var isPasswordVisible = false
 
     private var emailErrorMessage: String? {
         let trimmedEmail = account.email.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard hasEditedEmail, !trimmedEmail.isEmpty, !EmailValidator.isValidEmail(trimmedEmail) else { return nil }
+        guard !trimmedEmail.isEmpty, !EmailValidator.isValidEmail(trimmedEmail) else { return nil }
         return "Enter a valid email address (e.g. user@example.com)."
     }
 
@@ -33,8 +32,7 @@ struct AccountCardView: View {
                     ValidatedTextField(
                         placeholder: "user@example.com",
                         text: $account.email,
-                        errorMessage: emailErrorMessage,
-                        onEdit: { hasEditedEmail = true }
+                        errorMessage: emailErrorMessage
                     )
                 }
 

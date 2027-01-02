@@ -11,6 +11,11 @@ import Foundation
 struct ServerConnection: Codable, Equatable {
     var host: String = ""
     var port: String = PortOption.imaps.value
+
+    /// Whether the host is valid and the port is one of the offered connection options.
+    var isValid: Bool {
+        HostValidator.isValidHost(host) && PortOption.all.contains { $0.value == port }
+    }
 }
 
 /// A port choice offered in the server port picker.

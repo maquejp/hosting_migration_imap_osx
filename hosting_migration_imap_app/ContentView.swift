@@ -56,7 +56,7 @@ struct ContentView: View {
                 }
             }
         }
-        .frame(width: 1024, height: 768, alignment: .top)
+        .appWindowFrame()
         .onChange(of: accounts.parameters.effectiveAccountsFileURL) { _, _ in
             accounts.syncAccountsFileURL()
         }

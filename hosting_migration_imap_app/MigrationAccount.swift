@@ -23,12 +23,7 @@ struct MigrationAccount: Identifiable, Codable, Equatable {
 
     /// Whether this account has all required fields filled with valid values.
     var isReady: Bool {
-        HostValidator.isValidHost(source.host)
-            && HostValidator.isValidHost(destination.host)
-            && EmailValidator.isValidEmail(sourceAccount.email)
-            && EmailValidator.isValidEmail(destinationAccount.email)
-            && !sourceAccount.password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !destinationAccount.password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        source.isValid && destination.isValid && sourceAccount.isValid && destinationAccount.isValid
     }
 
     /// Short summary of the destination for list display.

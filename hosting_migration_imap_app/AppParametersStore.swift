@@ -6,7 +6,6 @@
 //
 
 import AppKit
-import Darwin
 import Foundation
 import Observation
 
@@ -14,8 +13,8 @@ import Observation
 @MainActor
 @Observable
 final class AppParametersStore {
-    static let accountsLocationKey = "appParameters.accountsLocation"
-    static let accountsBookmarkKey = "appParameters.accountsBookmark"
+    nonisolated static let accountsLocationKey = "appParameters.accountsLocation"
+    nonisolated static let accountsBookmarkKey = "appParameters.accountsBookmark"
 
     private let defaults: UserDefaults
     private let launchArguments: [String]
@@ -31,18 +30,9 @@ final class AppParametersStore {
         }
     }
 
-    /// The real user's home directory (e.g. `/Users/jeanphilippemaquestiaux`),
-    /// even when App Sandbox makes FileManager report the app's container directory.
-    nonisolated static func realUserHomeDirectoryURL() -> URL {
-        if let passwordRecord = getpwuid(getuid()), let directory = passwordRecord.pointee.pw_dir {
-            return URL(fileURLWithPath: String(cString: directory), isDirectory: true).standardizedFileURL
-        }
-        return FileManager.default.homeDirectoryForCurrentUser
-    }
-
     /// The first user-supplied argument passed on launch, if any.
     var launchAccountsLocation: String? {
-        MigrationAccountStore.firstLaunchParameter(in: launchArguments)
+        AccountsFileLocation.firstLaunchParameter(in: launchArguments)
     }
 
     /// Whether a launch argument overrides the saved parameters.
@@ -52,7 +42,7 @@ final class AppParametersStore {
 
     /// Effective location of accounts.json for the current run.
     var effectiveAccountsFileURL: URL {
-        MigrationAccountStore.resolveAccountsFileURL(
+        AccountsFileLocation.resolveAccountsFileURL(
             path: launchAccountsLocation ?? accountsLocation,
             homeDirectoryURL: homeDirectoryURL
         )
@@ -60,7 +50,7 @@ final class AppParametersStore {
 
     /// Default location of accounts.json in the current user's root (home) folder.
     var defaultAccountsFileURL: URL {
-        homeDirectoryURL.appendingPathComponent(MigrationAccountStore.fileName)
+        homeDirectoryURL.appendingPathComponent(AccountsFileLocation.fileName)
     }
 
     /// Resolves which accounts.json file to load when the application starts.
@@ -91,7 +81,7 @@ final class AppParametersStore {
     init(
         defaults: UserDefaults = .standard,
         launchArguments: [String] = CommandLine.arguments,
-        homeDirectoryURL: URL = AppParametersStore.realUserHomeDirectoryURL()
+        homeDirectoryURL: URL = AccountsFileLocation.realUserHomeDirectoryURL()
     ) {
         self.defaults = defaults
         self.launchArguments = launchArguments
@@ -162,7 +152,7 @@ final class AppParametersStore {
         startAccessing(chosenURL)
 
         // Keep the saved location parameter in sync with the confirmed file.
-        accountsLocation = chosenURL.lastPathComponent == MigrationAccountStore.fileName
+        accountsLocation = chosenURL.lastPathComponent == AccountsFileLocation.fileName
             ? chosenURL.deletingLastPathComponent().path
             : chosenURL.path
 

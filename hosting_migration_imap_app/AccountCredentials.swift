@@ -17,6 +17,12 @@ struct AccountCredentials: Equatable {
         case email
         case password
     }
+
+    /// Whether the email is valid and a non-blank password has been entered.
+    var isValid: Bool {
+        EmailValidator.isValidEmail(email)
+            && !password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 }
 
 extension AccountCredentials: Codable {

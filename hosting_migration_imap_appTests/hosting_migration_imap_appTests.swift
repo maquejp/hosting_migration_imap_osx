@@ -40,6 +40,12 @@ struct ServerConnectionTests {
         #expect(connection.port == PortOption.imaps.value)
         #expect(PortOption.all.count == 5)
     }
+
+    @Test func validityRequiresValidHostAndSupportedPort() {
+        #expect(!ServerConnection(port: "993").isValid)
+        #expect(ServerConnection(host: "imap.example.com", port: PortOption.imaps.value).isValid)
+        #expect(!ServerConnection(host: "imap.example.com", port: "9999").isValid)
+    }
 }
 
 struct EmailValidatorTests {
@@ -120,6 +126,12 @@ struct MigrationAccountTests {
     @Test func invalidHostPreventsReadyState() {
         var account = makeReadyAccount()
         account.source.host = "zzz"
+        #expect(!account.isReady)
+    }
+
+    @Test func unsupportedPortPreventsReadyState() {
+        var account = makeReadyAccount()
+        account.destination.port = "9999"
         #expect(!account.isReady)
     }
 }
@@ -254,11 +266,11 @@ struct MigrationAccountStoreTests {
     }
 }
 
-struct MigrationAccountStorePathTests {
+struct AccountsFileLocationTests {
     private let home = URL(fileURLWithPath: "/Users/jeanphilippemaquestiaux", isDirectory: true)
 
     @Test func defaultsToHomeDirectoryWhenNoParameterIsGiven() {
-        let url = MigrationAccountStore.resolveAccountsFileURL(
+        let url = AccountsFileLocation.resolveAccountsFileURL(
             arguments: ["/path/to/App"],
             homeDirectoryURL: home
         )
@@ -266,7 +278,7 @@ struct MigrationAccountStorePathTests {
     }
 
     @Test func firstParameterCanBeADirectory() {
-        let url = MigrationAccountStore.resolveAccountsFileURL(
+        let url = AccountsFileLocation.resolveAccountsFileURL(
             arguments: ["/path/to/App", "/tmp/migration-test", "--unused"],
             homeDirectoryURL: home
         )
@@ -274,7 +286,7 @@ struct MigrationAccountStorePathTests {
     }
 
     @Test func firstParameterCanBeAnExplicitJSONFile() {
-        let url = MigrationAccountStore.resolveAccountsFileURL(
+        let url = AccountsFileLocation.resolveAccountsFileURL(
             arguments: ["/path/to/App", "/tmp/custom/accounts.json"],
             homeDirectoryURL: home
         )
@@ -282,7 +294,7 @@ struct MigrationAccountStorePathTests {
     }
 
     @Test func skipsLeadingFlagArguments() {
-        let url = MigrationAccountStore.resolveAccountsFileURL(
+        let url = AccountsFileLocation.resolveAccountsFileURL(
             arguments: ["/path/to/App", "-someFlag", "/tmp/migration-test"],
             homeDirectoryURL: home
         )
@@ -290,7 +302,7 @@ struct MigrationAccountStorePathTests {
     }
 
     @Test func ignoresXcodeDebugFlagsAndTheirValues() {
-        let url = MigrationAccountStore.resolveAccountsFileURL(
+        let url = AccountsFileLocation.resolveAccountsFileURL(
             arguments: [
                 "/path/to/App",
                 "-NSDocumentRevisionsDebugMode", "YES",
@@ -354,7 +366,7 @@ struct AppParametersStoreTests {
     }
 
     @Test func defaultUsesRealUserRootInsteadOfSandboxContainer() throws {
-        #expect(AppParametersStore.realUserHomeDirectoryURL().path == "/Users/jeanphilippemaquestiaux")
+        #expect(AccountsFileLocation.realUserHomeDirectoryURL().path == "/Users/jeanphilippemaquestiaux")
         let parameters = AppParametersStore(
             defaults: try makeDefaults(),
             launchArguments: ["/path/to/App", "-NSDocumentRevisionsDebugMode", "YES"]

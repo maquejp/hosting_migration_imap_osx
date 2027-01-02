@@ -47,6 +47,11 @@ enum MigrationStepStatus: Equatable {
         case .succeeded(let message), .failed(let message): message
         }
     }
+
+    var isSucceeded: Bool {
+        if case .succeeded = self { return true }
+        return false
+    }
 }
 
 /// A single step executed for one migration account.
@@ -75,31 +80,24 @@ struct MigrationStepsView: View {
 
     private static func makeSteps(for accounts: [MigrationAccount]) -> [MigrationStep] {
         accounts.flatMap { account in
-            let sourceHost = account.source.host.trimmingCharacters(in: .whitespacesAndNewlines)
-            let destinationHost = account.destination.host.trimmingCharacters(in: .whitespacesAndNewlines)
-            return [
-                MigrationStep(
-                    id: "\(account.id.uuidString)-source",
-                    accountID: account.id,
-                    title: "Test connection source",
-                    target: "\(sourceHost):\(account.source.port)"
-                ),
-                MigrationStep(
-                    id: "\(account.id.uuidString)-destination",
-                    accountID: account.id,
-                    title: "Test connection destination",
-                    target: "\(destinationHost):\(account.destination.port)"
-                )
+            let endpoints: [(id: String, title: String, connection: ServerConnection)] = [
+                ("source", "Test connection source", account.source),
+                ("destination", "Test connection destination", account.destination)
             ]
+            return endpoints.map { endpoint in
+                let host = endpoint.connection.host.trimmingCharacters(in: .whitespacesAndNewlines)
+                return MigrationStep(
+                    id: "\(account.id.uuidString)-\(endpoint.id)",
+                    accountID: account.id,
+                    title: endpoint.title,
+                    target: "\(host):\(endpoint.connection.port)"
+                )
+            }
         }
     }
 
     private var completedCount: Int {
-        steps.filter {
-            if case .succeeded = $0.status { return true }
-            return false
-        }
-        .count
+        steps.filter(\.status.isSucceeded).count
     }
 
     private var footerStatusText: String {
@@ -151,7 +149,7 @@ struct MigrationStepsView: View {
             }
             .padding(24)
         }
-        .frame(width: 1024, height: 768, alignment: .top)
+        .appWindowFrame()
         .task {
             await runSteps()
         }

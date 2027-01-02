@@ -77,6 +77,6 @@ struct MigrationAccountEditorView: View {
             }
             .padding(24)
         }
-        .frame(width: 1024, height: 768, alignment: .top)
+        .appWindowFrame()
     }
 }

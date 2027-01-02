@@ -13,8 +13,6 @@ import Observation
 @MainActor
 @Observable
 final class MigrationAccountStore {
-    nonisolated static let fileName = "accounts.json"
-
     private(set) var accounts: [MigrationAccount] = []
     private(set) var fileURL: URL
 
@@ -38,9 +36,9 @@ final class MigrationAccountStore {
         if let fileURL {
             self.fileURL = fileURL
         } else if let directoryURL {
-            self.fileURL = directoryURL.appendingPathComponent(Self.fileName)
+            self.fileURL = directoryURL.appendingPathComponent(AccountsFileLocation.fileName)
         } else {
-            self.fileURL = Self.resolveAccountsFileURL()
+            self.fileURL = AccountsFileLocation.resolveAccountsFileURL()
         }
         load()
     }
@@ -55,56 +53,6 @@ final class MigrationAccountStore {
 
     func clearLastSaveError() {
         lastSaveError = nil
-    }
-
-    /// Xcode-injected flags that consume the following argument as their value.
-    nonisolated private static let valueTakingFlags: Set<String> = [
-        "-NSDocumentRevisionsDebugMode",
-        "-ApplePersistenceIgnoreStateQuietly",
-        "-AppleLanguages",
-        "-AppleLocale",
-        "-NSUserDefaults"
-    ]
-
-    /// Returns the first user-supplied application parameter, ignoring Xcode debug flags.
-    nonisolated static func firstLaunchParameter(in arguments: [String] = CommandLine.arguments) -> String? {
-        var skipNext = false
-        for argument in arguments.dropFirst() {
-            if skipNext {
-                skipNext = false
-                continue
-            }
-            if valueTakingFlags.contains(argument) {
-                skipNext = true
-                continue
-            }
-            if argument.hasPrefix("-") {
-                continue
-            }
-            return argument.isEmpty ? nil : argument
-        }
-        return nil
-    }
-
-    /// Resolves the location of `accounts.json` from the first application parameter,
-    /// falling back to the current user's home directory (e.g. `/Users/<user>/accounts.json`).
-    ///
-    /// The parameter can be a directory (e.g. `/Users/jeanphilippemaquestiaux`) or
-    /// an explicit JSON file path (e.g. `/tmp/test/accounts.json`).
-    nonisolated static func resolveAccountsFileURL(
-        path: String? = nil,
-        arguments: [String] = CommandLine.arguments,
-        homeDirectoryURL: URL = AppParametersStore.realUserHomeDirectoryURL()
-    ) -> URL {
-        let selectedPath = path ?? firstLaunchParameter(in: arguments)
-        if let selectedPath, !selectedPath.isEmpty {
-            let candidate = URL(fileURLWithPath: (selectedPath as NSString).expandingTildeInPath)
-                .standardizedFileURL
-            let isFilePath = candidate.pathExtension.lowercased() == "json"
-                || candidate.lastPathComponent == fileName
-            return isFilePath ? candidate : candidate.appendingPathComponent(fileName)
-        }
-        return homeDirectoryURL.appendingPathComponent(fileName)
     }
 
     func add(_ account: MigrationAccount) {

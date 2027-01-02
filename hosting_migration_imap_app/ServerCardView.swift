@@ -14,11 +14,10 @@ struct ServerCardView: View {
     let hostPlaceholder: String
 
     @Binding var connection: ServerConnection
-    @State private var hasEditedHost = false
 
     private var hostErrorMessage: String? {
         let trimmedHost = connection.host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard hasEditedHost, !trimmedHost.isEmpty, !HostValidator.isValidHost(trimmedHost) else { return nil }
+        guard !trimmedHost.isEmpty, !HostValidator.isValidHost(trimmedHost) else { return nil }
         return "Enter a valid domain name or IP address."
     }
 
@@ -33,8 +32,7 @@ struct ServerCardView: View {
                     ValidatedTextField(
                         placeholder: hostPlaceholder,
                         text: $connection.host,
-                        errorMessage: hostErrorMessage,
-                        onEdit: { hasEditedHost = true }
+                        errorMessage: hostErrorMessage
                     )
                 }
 

@@ -5,8 +5,8 @@
 //  Created by Jean-Philippe Maquestiaux on 02/01/2027.
 //
 
-import SwiftUI
 import AppKit
+import SwiftUI
 
 /// Screen for managing persisted application parameters.
 @MainActor
@@ -108,11 +108,11 @@ struct AppParametersView: View {
             }
             .padding(24)
         }
-        .frame(width: 1024, height: 768, alignment: .top)
+        .appWindowFrame()
     }
 
     private var resolvedDraftFileURL: URL {
-        MigrationAccountStore.resolveAccountsFileURL(
+        AccountsFileLocation.resolveAccountsFileURL(
             path: draftAccountsLocation,
             homeDirectoryURL: parameters.homeDirectoryURL
         )
