@@ -581,18 +581,40 @@ struct AppParametersStoreTests {
 }
 
 private actor MockIMAPLineTransport: IMAPLineTransport {
-    private var incomingLines: [String]
+    private var buffer: Data
     private(set) var writtenLines: [String] = []
 
     init(incomingLines: [String]) {
-        self.incomingLines = incomingLines
+        let joined = incomingLines.map { $0 + "\r\n" }.joined()
+        self.buffer = Data(joined.utf8)
+    }
+
+    init(rawPayload: String) {
+        self.buffer = Data(rawPayload.utf8)
     }
 
     func readLine() async throws -> String {
-        guard !incomingLines.isEmpty else {
+        guard !buffer.isEmpty else {
             throw IMAPError.closedPrematurely
         }
-        return incomingLines.removeFirst()
+        guard let newlineIndex = buffer.firstIndex(of: 0x0A) else {
+            throw IMAPError.closedPrematurely
+        }
+        let lineData = buffer[buffer.startIndex..<newlineIndex]
+        buffer.removeSubrange(buffer.startIndex...newlineIndex)
+        return String(data: lineData, encoding: .utf8)?
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\r")) ?? ""
+    }
+
+    func readBytes(_ count: Int) async throws -> Data {
+        guard count > 0 else { return Data() }
+        guard buffer.count >= count else {
+            throw IMAPError.closedPrematurely
+        }
+        let endIndex = buffer.index(buffer.startIndex, offsetBy: count)
+        let slice = Data(buffer[buffer.startIndex..<endIndex])
+        buffer.removeSubrange(buffer.startIndex..<endIndex)
+        return slice
     }
 
     func writeLine(_ string: String) async throws {
@@ -776,6 +798,288 @@ struct IMAPClientTests {
                 hostDescription: "imap.example.com:993"
             )
         }
+    }
+
+    @Test func inspectsFoldersUsingReadOnlyListAndStatusMessagesOnly() async throws {
+        let transport = MockIMAPLineTransport(incomingLines: [
+            "* OK [CAPABILITY IMAP4rev1] Dovecot ready.",
+            "A0002 OK Logged in",
+            #"* LIST (\HasChildren) "/" "INBOX""#,
+            #"* LIST (\Noselect \HasChildren) "/" "INBOX/Work""#,
+            #"* LIST (\HasNoChildren) "/" "INBOX/Work/2026""#,
+            #"* LIST (\HasNoChildren \Sent) "/" "Envoy&AOk-s""#,
+            "A0003 OK LIST completed",
+            #"* STATUS "INBOX" (MESSAGES 42)"#,
+            "A0004 OK STATUS completed",
+            #"* STATUS "INBOX/Work/2026" (MESSAGES 7)"#,
+            "A0005 OK STATUS completed",
+            #"* STATUS "Envoy&AOk-s" (MESSAGES 15 UNSEEN 2)"#,
+            "A0006 OK STATUS completed",
+            "* BYE Logging out",
+            "A0007 OK Logout completed"
+        ])
+
+        let folders = try await IMAPClient.inspectFolders(
+            transport: transport,
+            securityMode: .implicitTLS,
+            quotedEmail: "\"user@example.com\"",
+            quotedPassword: "\"secret\""
+        )
+
+        #expect(folders.count == 4)
+        #expect(folders[0].rawName == "INBOX")
+        #expect(folders[0].messageCount == 42)
+        #expect(folders[1].rawName == "INBOX/Work")
+        #expect(!folders[1].isSelectable)
+        #expect(folders[1].messageCount == nil)
+        #expect(folders[2].rawName == "INBOX/Work/2026")
+        #expect(folders[2].messageCount == 7)
+        #expect(folders[3].rawName == "Envoy&AOk-s")
+        #expect(folders[3].leafName == "Envoyés")
+        #expect(folders[3].messageCount == 15)
+
+        let written = await transport.writtenLines
+        #expect(written == [
+            #"A0002 LOGIN "user@example.com" "secret""#,
+            #"A0003 LIST "" "*""#,
+            #"A0004 STATUS "INBOX" (MESSAGES)"#,
+            #"A0005 STATUS "INBOX/Work/2026" (MESSAGES)"#,
+            #"A0006 STATUS "Envoy&AOk-s" (MESSAGES)"#,
+            "A0007 LOGOUT"
+        ])
+
+        // Guarantee strictly read-only inspection: no mutating or state-altering IMAP commands.
+        let forbiddenCommands = ["SELECT", "EXAMINE", "CREATE", "DELETE", "RENAME", "SUBSCRIBE", "UNSUBSCRIBE", "APPEND", "STORE", "EXPUNGE", "COPY", "MOVE"]
+        for line in written {
+            let parts = line.split(separator: " ", maxSplits: 2)
+            let command = parts.count >= 2 ? parts[1].uppercased() : ""
+            #expect(!forbiddenCommands.contains(command), "Unexpected non-read-only command: \(line)")
+        }
+    }
+
+    @Test func inspectsFoldersWithSynchronizingLiteralsInListAndStatus() async throws {
+        let literalName = #"Folder "One""#
+        let payload = [
+            "* OK Ready",
+            "A0002 OK Logged in",
+            #"* LIST (\HasNoChildren) "/" {\#(literalName.utf8.count)}"#,
+            literalName,
+            "A0003 OK LIST completed",
+            "* STATUS {\(literalName.utf8.count)}",
+            "\(literalName) (MESSAGES 9)",
+            "A0004 OK STATUS completed",
+            "A0005 OK Logout completed"
+        ].joined(separator: "\r\n") + "\r\n"
+
+        let transport = MockIMAPLineTransport(rawPayload: payload)
+        let folders = try await IMAPClient.inspectFolders(
+            transport: transport,
+            securityMode: .implicitTLS,
+            quotedEmail: "\"user@example.com\"",
+            quotedPassword: "\"secret\""
+        )
+
+        #expect(folders.count == 1)
+        #expect(folders[0].rawName == literalName)
+        #expect(folders[0].messageCount == 9)
+
+        let written = await transport.writtenLines
+        #expect(written[2] == #"A0004 STATUS "Folder \"One\"" (MESSAGES)"#)
+    }
+
+    @Test func statusFailureOnOneFolderDoesNotAbortRemainingFolders() async throws {
+        let transport = MockIMAPLineTransport(incomingLines: [
+            "* PREAUTH Already authenticated",
+            #"* LIST (\HasNoChildren) "/" "INBOX""#,
+            #"* LIST (\HasNoChildren) "/" "Restricted""#,
+            #"* LIST (\HasNoChildren) "/" "Archive""#,
+            "A0002 OK LIST completed",
+            #"* STATUS "INBOX" (MESSAGES 10)"#,
+            "A0003 OK STATUS completed",
+            "A0004 NO Permission denied",
+            #"* STATUS "Archive" (MESSAGES 25)"#,
+            "A0005 OK STATUS completed",
+            "A0006 OK Logout completed"
+        ])
+
+        let folders = try await IMAPClient.inspectFolders(
+            transport: transport,
+            securityMode: .plain,
+            quotedEmail: "\"user@example.com\"",
+            quotedPassword: "\"secret\""
+        )
+
+        #expect(folders.count == 3)
+        #expect(folders[0].messageCount == 10)
+        #expect(folders[1].messageCount == nil)
+        #expect(folders[1].statusError == "A0004 NO Permission denied")
+        #expect(folders[2].messageCount == 25)
+    }
+
+    @Test func reportsCommandFailureWhenListReturnsNo() async throws {
+        let transport = MockIMAPLineTransport(incomingLines: [
+            "A0002 OK Logged in",
+            "A0003 NO LIST unavailable"
+        ])
+
+        await #expect(throws: IMAPError.commandFailed("A0003 NO LIST unavailable")) {
+            try await IMAPClient.inspectFolders(
+                transport: transport,
+                securityMode: .startTLS,
+                quotedEmail: "\"user@example.com\"",
+                quotedPassword: "\"secret\""
+            )
+        }
+    }
+}
+
+struct IMAPFolderParsingTests {
+    @Test func decodesModifiedUTF7MailboxNames() {
+        #expect(IMAPModifiedUTF7.decode("INBOX") == "INBOX")
+        #expect(IMAPModifiedUTF7.decode("R&-D") == "R&D")
+        #expect(IMAPModifiedUTF7.decode("Envoy&AOk-s") == "Envoyés")
+        #expect(IMAPModifiedUTF7.decode("&AMk-l&AOk-ments supprim&AOk-s") == "Éléments supprimés")
+        // Malformed sequence falls back cleanly without crashing.
+        #expect(IMAPModifiedUTF7.decode("Broken&Sequence") == "Broken&Sequence")
+        #expect(IMAPModifiedUTF7.decode("Bad&A-Name") == "Bad&A-Name")
+    }
+
+    @Test func parsesListResponsesIncludingNilAndEscapedDelimiters() {
+        let quoted = IMAPListParser.parse(#"* LIST (\HasNoChildren \Sent) "/" "[Gmail]/Sent Mail""#)
+        #expect(quoted?.rawName == "[Gmail]/Sent Mail")
+        #expect(quoted?.delimiter == "/")
+        #expect(quoted?.attributes.contains("\\sent") == true)
+        #expect(quoted?.isSelectable == true)
+
+        let flat = IMAPListParser.parse("* LIST () NIL INBOX")
+        #expect(flat?.rawName == "INBOX")
+        #expect(flat?.delimiter == nil)
+
+        let backslashDelim = IMAPListParser.parse(#"* LIST (\Noselect) "\\" "Work\\2026""#)
+        #expect(backslashDelim?.rawName == #"Work\2026"#)
+        #expect(backslashDelim?.delimiter == "\\")
+        #expect(backslashDelim?.isSelectable == false)
+        #expect(backslashDelim?.pathComponents == ["Work", "2026"])
+
+        let escapedQuotes = IMAPListParser.parse(#"* LIST (\HasNoChildren) "/" "Notes \"Important\"""#)
+        #expect(escapedQuotes?.rawName == #"Notes "Important""#)
+    }
+
+    @Test func parsesStatusResponsesEvenWhenMailboxNameContainsMessagesKeyword() {
+        let simple = IMAPStatusParser.parse(#"* STATUS "INBOX" (MESSAGES 123)"#)
+        #expect(simple?.mailboxName == "INBOX")
+        #expect(simple?.messagesCount == 123)
+
+        let tricky = IMAPStatusParser.parse(#"* STATUS "Old (MESSAGES 999)" (UNSEEN 4 MESSAGES 12)"#)
+        #expect(tricky?.mailboxName == "Old (MESSAGES 999)")
+        #expect(tricky?.messagesCount == 12)
+
+        let unquoted = IMAPStatusParser.parse("* STATUS INBOX (messages 0)")
+        #expect(unquoted?.mailboxName == "INBOX")
+        #expect(unquoted?.messagesCount == 0)
+    }
+}
+
+struct FolderComparisonTests {
+    @Test func alignsHierarchiesAcrossDifferentDelimitersAndEncodings() {
+        let source: [IMAPFolder] = [
+            IMAPFolder(rawName: "Inbox", delimiter: ".", messageCount: 100),
+            IMAPFolder(rawName: "INBOX.Work", delimiter: ".", attributes: ["\\Noselect"]),
+            IMAPFolder(rawName: "INBOX.Work.2025", delimiter: ".", messageCount: 40),
+            IMAPFolder(rawName: "INBOX.Work.2026", delimiter: ".", messageCount: 15),
+            IMAPFolder(rawName: "Envoy&AOk-s", delimiter: ".", messageCount: 25)
+        ]
+
+        let destination: [IMAPFolder] = [
+            IMAPFolder(rawName: "INBOX", delimiter: "/", messageCount: 100),
+            IMAPFolder(rawName: "INBOX/Work", delimiter: "/", attributes: ["\\Noselect"]),
+            IMAPFolder(rawName: "INBOX/Work/2025", delimiter: "/", messageCount: 38),
+            IMAPFolder(rawName: "Envoyés", delimiter: "/", messageCount: 25),
+            IMAPFolder(rawName: "Archive", delimiter: "/", messageCount: 12)
+        ]
+
+        let result = FolderComparisonBuilder.build(sourceFolders: source, destinationFolders: destination)
+
+        // Expected pre-order hierarchy with INBOX first, then alphabetical siblings.
+        #expect(result.rows.map(\.displayName) == [
+            "INBOX",
+            "Work",
+            "2025",
+            "2026",
+            "Archive",
+            "Envoyés"
+        ])
+        #expect(result.rows.map(\.depth) == [0, 1, 2, 2, 0, 0])
+
+        #expect(result.rows[0].status == .matched) // INBOX
+        #expect(result.rows[1].status == .matched) // Work (\Noselect on both)
+        #expect(result.rows[2].status == .messageCountMismatch(delta: -2)) // 2025: 40 vs 38
+        #expect(result.rows[3].status == .missingOnDestination) // 2026 missing on dest
+        #expect(result.rows[4].status == .destinationOnly) // Archive only on dest
+        #expect(result.rows[5].status == .matched) // Envoy&AOk-s matched with Envoyés
+
+        #expect(result.summary.sourceFolderCount == 5)
+        #expect(result.summary.destinationFolderCount == 5)
+        #expect(result.summary.sourceTotalMessages == 180)
+        #expect(result.summary.destinationTotalMessages == 175)
+        #expect(result.summary.matchedCount == 3)
+        #expect(result.summary.missingOnDestinationCount == 1)
+        #expect(result.summary.destinationOnlyCount == 1)
+        #expect(result.summary.messageCountDifferenceCount == 1)
+        #expect(result.summary.totalDifferences == 3)
+    }
+
+    @Test func synthesizesImplicitParentFoldersAndHandlesStatusErrors() {
+        let source: [IMAPFolder] = [
+            IMAPFolder(rawName: "Projects/Alpha", delimiter: "/", messageCount: 5),
+            IMAPFolder(rawName: "Broken", delimiter: "/", messageCount: nil, statusError: "NO denied")
+        ]
+        let destination: [IMAPFolder] = [
+            IMAPFolder(rawName: "Projects/Alpha", delimiter: "/", messageCount: 8),
+            IMAPFolder(rawName: "Broken", delimiter: "/", messageCount: 10)
+        ]
+
+        let result = FolderComparisonBuilder.build(sourceFolders: source, destinationFolders: destination)
+
+        let projects = result.rows.first(where: { $0.displayName == "Projects" })
+        #expect(projects?.isImplicitContainer == true)
+        #expect(projects?.hasChildren == true)
+        #expect(projects?.status == .matched)
+
+        let alpha = result.rows.first(where: { $0.displayName == "Alpha" })
+        #expect(alpha?.depth == 1)
+        #expect(alpha?.parentID == projects?.id)
+        #expect(alpha?.status == .messageCountMismatch(delta: 3))
+
+        let broken = result.rows.first(where: { $0.displayName == "Broken" })
+        #expect(broken?.status == .statusUnavailable)
+        #expect(result.summary.statusUnavailableCount == 1)
+        // Implicit containers are not double-counted in matchedCount.
+        #expect(result.summary.matchedCount == 0)
+    }
+
+    @Test func visibleRowsPreservesAncestorsForDifferencesAndRespectsCollapse() throws {
+        let source: [IMAPFolder] = [
+            IMAPFolder(rawName: "INBOX", delimiter: "/", messageCount: 10),
+            IMAPFolder(rawName: "INBOX/MatchedChild", delimiter: "/", messageCount: 5),
+            IMAPFolder(rawName: "INBOX/DiffChild", delimiter: "/", messageCount: 5),
+            IMAPFolder(rawName: "OtherMatched", delimiter: "/", messageCount: 2)
+        ]
+        let destination: [IMAPFolder] = [
+            IMAPFolder(rawName: "INBOX", delimiter: "/", messageCount: 10),
+            IMAPFolder(rawName: "INBOX/MatchedChild", delimiter: "/", messageCount: 5),
+            IMAPFolder(rawName: "INBOX/DiffChild", delimiter: "/", messageCount: 9),
+            IMAPFolder(rawName: "OtherMatched", delimiter: "/", messageCount: 2)
+        ]
+
+        let result = FolderComparisonBuilder.build(sourceFolders: source, destinationFolders: destination)
+
+        let diffOnly = result.visibleRows(differencesOnly: true, collapsedIDs: [])
+        #expect(diffOnly.map(\.displayName) == ["INBOX", "DiffChild"])
+
+        let inboxID = try #require(result.rows.first(where: { $0.displayName == "INBOX" })?.id)
+        let collapsed = result.visibleRows(differencesOnly: false, collapsedIDs: [inboxID])
+        #expect(collapsed.map(\.displayName) == ["INBOX", "OtherMatched"])
     }
 }
 

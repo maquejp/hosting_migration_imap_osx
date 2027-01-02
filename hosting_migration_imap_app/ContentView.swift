@@ -7,17 +7,19 @@
 
 import SwiftUI
 
-/// Root view coordinating navigation between the accounts, editor, steps, and parameters screens.
+/// Root view coordinating navigation between the accounts, editor, steps, folder comparison, and parameters screens.
 struct ContentView: View {
     @State private var accounts = AccountsController()
     @State private var screen: Screen = .list
     @State private var editingAccount: MigrationAccount?
+    @State private var comparisonAccounts: [MigrationAccount] = []
     @State private var showProceedConfirmation = false
 
     private enum Screen {
         case list
         case editor
         case steps
+        case comparison
         case parameters
     }
 
@@ -47,9 +49,20 @@ struct ContentView: View {
                     showList()
                 }
             case .steps:
-                MigrationStepsView(accounts: readyAccounts) {
-                    showList()
-                }
+                MigrationStepsView(
+                    accounts: readyAccounts,
+                    onBack: { showList() },
+                    onCompareFolders: { authenticated in
+                        comparisonAccounts = authenticated
+                        screen = .comparison
+                    }
+                )
+            case .comparison:
+                FolderComparisonView(
+                    accounts: comparisonAccounts,
+                    onBackToSteps: { screen = .steps },
+                    onBackToAccounts: { showList() }
+                )
             case .parameters:
                 AppParametersView(parameters: accounts.parameters) {
                     showList()
@@ -82,6 +95,7 @@ struct ContentView: View {
 
     private func showList() {
         editingAccount = nil
+        comparisonAccounts = []
         screen = .list
     }
 }

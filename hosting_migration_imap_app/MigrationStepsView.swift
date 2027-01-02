@@ -84,14 +84,20 @@ struct MigrationStep: Identifiable, Equatable {
 struct MigrationStepsView: View {
     let accounts: [MigrationAccount]
     let onBack: () -> Void
+    let onCompareFolders: ([MigrationAccount]) -> Void
 
     @State private var steps: [MigrationStep]
     @State private var isRunning = false
     @State private var runID = UUID()
 
-    init(accounts: [MigrationAccount], onBack: @escaping () -> Void) {
+    init(
+        accounts: [MigrationAccount],
+        onBack: @escaping () -> Void,
+        onCompareFolders: @escaping ([MigrationAccount]) -> Void = { _ in }
+    ) {
         self.accounts = accounts
         self.onBack = onBack
+        self.onCompareFolders = onCompareFolders
         _steps = State(initialValue: Self.makeSteps(for: accounts))
     }
 
@@ -124,6 +130,14 @@ struct MigrationStepsView: View {
 
     private var finishedCount: Int {
         steps.filter(\.status.isFinished).count
+    }
+
+    /// Accounts for which both source and destination authentication succeeded.
+    private var authenticatedAccounts: [MigrationAccount] {
+        accounts.filter { account in
+            let accountSteps = steps.filter { $0.accountID == account.id }
+            return accountSteps.count == 2 && accountSteps.allSatisfy(\.status.isSucceeded)
+        }
     }
 
     private var footerStatusText: String {
@@ -172,12 +186,20 @@ struct MigrationStepsView: View {
 
                 Spacer()
 
+                Button("Back to Accounts", action: onBack)
+
                 Button("Run Again") {
                     runID = UUID()
                 }
                 .disabled(isRunning)
 
-                Button("Back to Accounts", action: onBack)
+                Button("Compare Folders") {
+                    onCompareFolders(authenticatedAccounts)
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(isRunning || authenticatedAccounts.isEmpty)
+                .help("Inspect and compare source and destination folders (read-only)")
             }
             .padding(24)
         }
