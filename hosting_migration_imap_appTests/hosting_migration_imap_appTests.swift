@@ -5,6 +5,7 @@
 //  Created by Jean-Philippe Maquestiaux on 31/12/2026.
 //
 
+import Foundation
 import Testing
 @testable import hosting_migration_imap_app
 
@@ -64,5 +65,96 @@ struct AccountCredentialsTests {
         let account = AccountCredentials()
         #expect(account.email.isEmpty)
         #expect(account.password.isEmpty)
+    }
+
+    @Test func passwordIsEncryptedInJSONAndRestoredOnDecode() throws {
+        let credentials = AccountCredentials(email: "user@example.com", password: "superSecretPassword123")
+        let data = try JSONEncoder().encode(credentials)
+        let json = try #require(String(data: data, encoding: .utf8))
+        #expect(!json.contains("superSecretPassword123"))
+        #expect(json.contains("aes-gcm:"))
+
+        let decoded = try JSONDecoder().decode(AccountCredentials.self, from: data)
+        #expect(decoded == credentials)
+    }
+
+    @Test func identicalPasswordsProduceDifferentCiphertexts() throws {
+        let first = try PasswordCipher.encrypt("samePassword")
+        let second = try PasswordCipher.encrypt("samePassword")
+        #expect(first != second)
+        #expect(PasswordCipher.decrypt(first) == "samePassword")
+        #expect(PasswordCipher.decrypt(second) == "samePassword")
+    }
+
+    @Test func legacyPlaintextPasswordCanStillBeDecoded() throws {
+        let json = #"{"email":"user@example.com","password":"legacyPlaintext"}"#
+        let decoded = try JSONDecoder().decode(AccountCredentials.self, from: Data(json.utf8))
+        #expect(decoded.password == "legacyPlaintext")
+    }
+}
+
+struct MigrationAccountTests {
+    private func makeReadyAccount() -> MigrationAccount {
+        var account = MigrationAccount()
+        account.source = ServerConnection(host: "imap.source.example.com", port: "993")
+        account.destination = ServerConnection(host: "imap.dest.example.com", port: "993")
+        account.sourceAccount = AccountCredentials(email: "user@source.example.com", password: "secret1")
+        account.destinationAccount = AccountCredentials(email: "user@dest.example.com", password: "secret2")
+        return account
+    }
+
+    @Test func emptyAccountIsNotReady() {
+        let account = MigrationAccount()
+        #expect(!account.isReady)
+        #expect(account.displayName == "New account")
+        #expect(account.destinationSummary == "No destination configured")
+    }
+
+    @Test func completeAccountIsReady() {
+        let account = makeReadyAccount()
+        #expect(account.isReady)
+        #expect(account.displayName == "user@source.example.com")
+        #expect(account.destinationSummary == "user@dest.example.com")
+    }
+
+    @Test func invalidHostPreventsReadyState() {
+        var account = makeReadyAccount()
+        account.source.host = "zzz"
+        #expect(!account.isReady)
+    }
+}
+
+@MainActor
+struct MigrationAccountStoreTests {
+    private func makeTemporaryDirectory() -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MigrationAccountStoreTests-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    @Test func addUpdateDeleteAndPersistAcrossReloads() throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = MigrationAccountStore(directoryURL: directory)
+        #expect(store.accounts.isEmpty)
+
+        var account = MigrationAccount()
+        account.sourceAccount.email = "user@source.example.com"
+        store.add(account)
+        #expect(store.accounts.count == 1)
+
+        let reloaded = MigrationAccountStore(directoryURL: directory)
+        #expect(reloaded.accounts.count == 1)
+        #expect(reloaded.accounts.first?.sourceAccount.email == "user@source.example.com")
+
+        account.destinationAccount.email = "user@dest.example.com"
+        reloaded.update(account)
+        #expect(reloaded.accounts.first?.destinationAccount.email == "user@dest.example.com")
+
+        reloaded.delete(account)
+        #expect(reloaded.accounts.isEmpty)
+        #expect(MigrationAccountStore(directoryURL: directory).accounts.isEmpty)
     }
 }

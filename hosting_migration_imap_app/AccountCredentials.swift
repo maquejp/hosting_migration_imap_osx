@@ -8,9 +8,31 @@
 import Foundation
 
 /// Email address and password for a single mail account.
-struct AccountCredentials {
+/// Passwords are encrypted when encoded to JSON and decrypted when decoded.
+struct AccountCredentials: Equatable {
     var email: String = ""
     var password: String = ""
+
+    private enum CodingKeys: String, CodingKey {
+        case email
+        case password
+    }
+}
+
+extension AccountCredentials: Codable {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        email = try container.decode(String.self, forKey: .email)
+        let storedPassword = try container.decodeIfPresent(String.self, forKey: .password) ?? ""
+        // Legacy JSON files may still hold plaintext passwords; decrypt handles both formats.
+        password = PasswordCipher.decrypt(storedPassword) ?? ""
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(email, forKey: .email)
+        try container.encode(PasswordCipher.encrypt(password), forKey: .password)
+    }
 }
 
 /// Validates whether user-entered text looks like an email address (name@domain.tld).

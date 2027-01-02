@@ -8,7 +8,7 @@
 import Foundation
 
 /// Host and port settings for a single mail server.
-struct ServerConnection {
+struct ServerConnection: Codable, Equatable {
     var host: String = ""
     var port: String = PortOption.imaps.value
 }
