@@ -52,18 +52,34 @@ enum MigrationStepStatus: Equatable {
         if case .succeeded = self { return true }
         return false
     }
+
+    var isFailed: Bool {
+        if case .failed = self { return true }
+        return false
+    }
+
+    var isFinished: Bool {
+        isSucceeded || isFailed
+    }
+}
+
+/// Identifies whether a migration step targets the source or destination server.
+enum MigrationEndpointRole: String, Equatable {
+    case source
+    case destination
 }
 
 /// A single step executed for one migration account.
 struct MigrationStep: Identifiable, Equatable {
     let id: String
     let accountID: UUID
+    let role: MigrationEndpointRole
     let title: String
     let target: String
     var status: MigrationStepStatus = .pending
 }
 
-/// Displays the list of migration steps and runs them with simulated results.
+/// Displays the list of migration steps and runs IMAP connection and authentication checks.
 @MainActor
 struct MigrationStepsView: View {
     let accounts: [MigrationAccount]
@@ -71,6 +87,7 @@ struct MigrationStepsView: View {
 
     @State private var steps: [MigrationStep]
     @State private var isRunning = false
+    @State private var runID = UUID()
 
     init(accounts: [MigrationAccount], onBack: @escaping () -> Void) {
         self.accounts = accounts
@@ -80,15 +97,16 @@ struct MigrationStepsView: View {
 
     private static func makeSteps(for accounts: [MigrationAccount]) -> [MigrationStep] {
         accounts.flatMap { account in
-            let endpoints: [(id: String, title: String, connection: ServerConnection)] = [
-                ("source", "Test connection source", account.source),
-                ("destination", "Test connection destination", account.destination)
+            let endpoints: [(role: MigrationEndpointRole, title: String, connection: ServerConnection)] = [
+                (.source, "Test connection source", account.source),
+                (.destination, "Test connection destination", account.destination)
             ]
             return endpoints.map { endpoint in
                 let host = endpoint.connection.host.trimmingCharacters(in: .whitespacesAndNewlines)
                 return MigrationStep(
-                    id: "\(account.id.uuidString)-\(endpoint.id)",
+                    id: "\(account.id.uuidString)-\(endpoint.role.rawValue)",
                     accountID: account.id,
+                    role: endpoint.role,
                     title: endpoint.title,
                     target: "\(host):\(endpoint.connection.port)"
                 )
@@ -96,18 +114,32 @@ struct MigrationStepsView: View {
         }
     }
 
-    private var completedCount: Int {
+    private var succeededCount: Int {
         steps.filter(\.status.isSucceeded).count
     }
 
+    private var failedCount: Int {
+        steps.filter(\.status.isFailed).count
+    }
+
+    private var finishedCount: Int {
+        steps.filter(\.status.isFinished).count
+    }
+
     private var footerStatusText: String {
+        if steps.isEmpty {
+            return "No steps to run."
+        }
         if isRunning {
-            return "Running step \(min(completedCount + 1, steps.count)) of \(steps.count)…"
+            return "Running step \(min(finishedCount + 1, steps.count)) of \(steps.count)…"
         }
-        if completedCount == steps.count {
-            return "All \(steps.count) steps completed (simulated)."
+        if succeededCount == steps.count {
+            return "All \(steps.count) steps completed."
         }
-        return "\(completedCount) of \(steps.count) steps completed."
+        if failedCount > 0 {
+            return "\(succeededCount) of \(steps.count) steps passed, \(failedCount) failed."
+        }
+        return "\(succeededCount) of \(steps.count) steps completed."
     }
 
     var body: some View {
@@ -120,7 +152,7 @@ struct MigrationStepsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Migration Steps")
                         .font(.headline)
-                    Text("Connection checks for \(accounts.count) account\(accounts.count == 1 ? "" : "s"). Steps are simulated for now; no IMAP connection is made.")
+                    Text("Connection and authentication checks for \(accounts.count) account\(accounts.count == 1 ? "" : "s").")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -141,7 +173,7 @@ struct MigrationStepsView: View {
                 Spacer()
 
                 Button("Run Again") {
-                    Task { await runSteps() }
+                    runID = UUID()
                 }
                 .disabled(isRunning)
 
@@ -150,7 +182,7 @@ struct MigrationStepsView: View {
             .padding(24)
         }
         .appWindowFrame()
-        .task {
+        .task(id: runID) {
             await runSteps()
         }
     }
@@ -174,17 +206,32 @@ struct MigrationStepsView: View {
         defer { isRunning = false }
 
         for index in steps.indices {
-            let target = steps[index].target
-            steps[index].status = .running
-            let result = await simulateConnectionTest(target: target)
-            steps[index].status = .succeeded(result)
+            steps[index].status = .pending
         }
-    }
 
-    /// Placeholder for the real IMAP connection test; reports a simulated success for now.
-    private func simulateConnectionTest(target: String) async -> String {
-        try? await Task.sleep(for: .milliseconds(600))
-        return "Simulated connection to \(target) succeeded."
+        for index in steps.indices {
+            guard !Task.isCancelled else { return }
+
+            let accountID = steps[index].accountID
+            let role = steps[index].role
+
+            guard let account = accounts.first(where: { $0.id == accountID }) else { continue }
+            let connection = role == .source ? account.source : account.destination
+            let credentials = role == .source ? account.sourceAccount : account.destinationAccount
+
+            steps[index].status = .running
+
+            do {
+                let client = try IMAPClient(host: connection.host, port: connection.port, timeoutInterval: 8.0)
+                let message = try await client.testAuthentication(credentials: credentials)
+                guard !Task.isCancelled else { return }
+                steps[index].status = .succeeded(message)
+            } catch {
+                guard !Task.isCancelled else { return }
+                let description = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                steps[index].status = .failed(description)
+            }
+        }
     }
 }
 

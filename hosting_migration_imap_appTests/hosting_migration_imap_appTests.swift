@@ -580,3 +580,202 @@ struct AppParametersStoreTests {
     }
 }
 
+private actor MockIMAPLineTransport: IMAPLineTransport {
+    private var incomingLines: [String]
+    private(set) var writtenLines: [String] = []
+
+    init(incomingLines: [String]) {
+        self.incomingLines = incomingLines
+    }
+
+    func readLine() async throws -> String {
+        guard !incomingLines.isEmpty else {
+            throw IMAPError.closedPrematurely
+        }
+        return incomingLines.removeFirst()
+    }
+
+    func writeLine(_ string: String) async throws {
+        writtenLines.append(string)
+    }
+}
+
+struct IMAPClientTests {
+    @Test func rejectsInvalidHostPortOrTimeout() {
+        #expect(throws: IMAPError.invalidHostOrPort) {
+            try IMAPClient(host: "", port: "993")
+        }
+        #expect(throws: IMAPError.invalidHostOrPort) {
+            try IMAPClient(host: "   ", port: "993")
+        }
+        #expect(throws: IMAPError.invalidHostOrPort) {
+            try IMAPClient(host: "imap.example.com", port: "0")
+        }
+        #expect(throws: IMAPError.invalidHostOrPort) {
+            try IMAPClient(host: "imap.example.com", port: "not-a-port")
+        }
+        #expect(throws: IMAPError.invalidHostOrPort) {
+            try IMAPClient(host: "imap.example.com", port: "993", timeoutInterval: 0)
+        }
+    }
+
+    @Test func selectsExpectedDefaultSecurityModeByPort() {
+        #expect(IMAPSecurityMode.defaultMode(forPort: 993) == .implicitTLS)
+        #expect(IMAPSecurityMode.defaultMode(forPort: 143) == .startTLS)
+        #expect(IMAPSecurityMode.defaultMode(forPort: 1143) == .plain)
+    }
+
+    @Test func parsesGreetingsAndTaggedStatuses() {
+        #expect(IMAPGreeting.parse("* OK IMAP4rev1 Service Ready") == .ok)
+        #expect(IMAPGreeting.parse("* ok ready") == .ok)
+        #expect(IMAPGreeting.parse("* PREAUTH Logged in") == .preauth)
+        #expect(IMAPGreeting.parse("* BYE Maintenance") == .invalid)
+        #expect(IMAPGreeting.parse("OK Missing star") == .invalid)
+
+        #expect(IMAPResponseStatus.parse(taggedLine: "A0002 OK Logged in", tag: "A0002") == .ok)
+        #expect(IMAPResponseStatus.parse(taggedLine: "A0002 ok", tag: "A0002") == .ok)
+        #expect(IMAPResponseStatus.parse(taggedLine: "A0002 NO [AUTHENTICATIONFAILED]", tag: "A0002") == .no)
+        #expect(IMAPResponseStatus.parse(taggedLine: "A0002 BAD Syntax error", tag: "A0002") == .bad)
+        #expect(IMAPResponseStatus.parse(taggedLine: "A0002 OKAY", tag: "A0002") == .other)
+        #expect(IMAPResponseStatus.parse(taggedLine: "A0001 OK Wrong tag", tag: "A0002") == .other)
+    }
+
+    @Test func quotesStringsAndRejectsControlCharacters() throws {
+        #expect(try IMAPClient.quotedString("secret") == "\"secret\"")
+        #expect(try IMAPClient.quotedString(#"p@ss"word\1"#) == #""p@ss\"word\\1""#)
+
+        #expect(throws: IMAPError.authenticationFailed("Credentials must not contain line breaks or null characters.")) {
+            try IMAPClient.quotedString("pass\r\nA0009 LOGOUT")
+        }
+        #expect(throws: IMAPError.authenticationFailed("Credentials must not contain line breaks or null characters.")) {
+            try IMAPClient.quotedString("pass\nword")
+        }
+    }
+
+    @Test func rejectsEmptyEmailBeforeConnecting() async throws {
+        let client = try IMAPClient(host: "imap.example.com", port: "993")
+        await #expect(throws: IMAPError.authenticationFailed("Email address is empty.")) {
+            try await client.testAuthentication(credentials: AccountCredentials(email: "   ", password: "secret"))
+        }
+    }
+
+    @Test func authenticatesAndSkipsUntaggedResponsesBeforeTaggedOK() async throws {
+        let transport = MockIMAPLineTransport(incomingLines: [
+            "* OK [CAPABILITY IMAP4rev1] Dovecot ready.",
+            "* CAPABILITY IMAP4rev1 LITERAL+ SASL-IR",
+            "A0002 OK Logged in",
+            "* BYE Logging out",
+            "A0003 OK Logout completed"
+        ])
+
+        let message = try await IMAPClient.authenticate(
+            transport: transport,
+            securityMode: .implicitTLS,
+            email: "user@example.com",
+            quotedEmail: try IMAPClient.quotedString("user@example.com"),
+            quotedPassword: try IMAPClient.quotedString(#"sec"ret\1"#),
+            hostDescription: "imap.example.com:993"
+        )
+
+        #expect(message == "Successfully authenticated as user@example.com on imap.example.com:993.")
+        let written = await transport.writtenLines
+        #expect(written == [
+            #"A0002 LOGIN "user@example.com" "sec\"ret\\1""#,
+            "A0003 LOGOUT"
+        ])
+    }
+
+    @Test func startTLSModeSkipsInitialGreetingAfterFramerUpgrade() async throws {
+        let transport = MockIMAPLineTransport(incomingLines: [
+            "A0002 OK Logged in",
+            "A0003 OK Logout completed"
+        ])
+
+        let message = try await IMAPClient.authenticate(
+            transport: transport,
+            securityMode: .startTLS,
+            email: "user@example.com",
+            quotedEmail: "\"user@example.com\"",
+            quotedPassword: "\"secret\"",
+            hostDescription: "imap.example.com:143"
+        )
+
+        #expect(message == "Successfully authenticated as user@example.com on imap.example.com:143.")
+        let written = await transport.writtenLines
+        #expect(written == [
+            #"A0002 LOGIN "user@example.com" "secret""#,
+            "A0003 LOGOUT"
+        ])
+    }
+
+    @Test func handlesPreauthenticatedGreetingWithoutLogin() async throws {
+        let transport = MockIMAPLineTransport(incomingLines: [
+            "* PREAUTH Already authenticated",
+            "A0003 OK Logout completed"
+        ])
+
+        let message = try await IMAPClient.authenticate(
+            transport: transport,
+            securityMode: .plain,
+            email: "user@example.com",
+            quotedEmail: "\"user@example.com\"",
+            quotedPassword: "\"secret\"",
+            hostDescription: "imap.example.com:1143"
+        )
+
+        #expect(message == "Successfully authenticated as user@example.com on imap.example.com:1143.")
+        let written = await transport.writtenLines
+        #expect(written == ["A0003 LOGOUT"])
+    }
+
+    @Test func reportsAuthenticationFailureOnTaggedNO() async throws {
+        let transport = MockIMAPLineTransport(incomingLines: [
+            "* OK Ready",
+            "A0002 NO [AUTHENTICATIONFAILED] Invalid credentials"
+        ])
+
+        await #expect(throws: IMAPError.authenticationFailed("A0002 NO [AUTHENTICATIONFAILED] Invalid credentials")) {
+            try await IMAPClient.authenticate(
+                transport: transport,
+                securityMode: .implicitTLS,
+                email: "user@example.com",
+                quotedEmail: "\"user@example.com\"",
+                quotedPassword: "\"wrong\"",
+                hostDescription: "imap.example.com:993"
+            )
+        }
+    }
+
+    @Test func reportsGreetingFailureOnNonOKBanner() async throws {
+        let transport = MockIMAPLineTransport(incomingLines: [
+            "* BYE Server shutting down"
+        ])
+
+        await #expect(throws: IMAPError.serverGreetingFailed("* BYE Server shutting down")) {
+            try await IMAPClient.authenticate(
+                transport: transport,
+                securityMode: .implicitTLS,
+                email: "user@example.com",
+                quotedEmail: "\"user@example.com\"",
+                quotedPassword: "\"secret\"",
+                hostDescription: "imap.example.com:993"
+            )
+        }
+    }
+
+    @Test func reportsClosedPrematurelyWhenServerDisconnects() async throws {
+        let transport = MockIMAPLineTransport(incomingLines: ["* OK Ready"])
+
+        await #expect(throws: IMAPError.closedPrematurely) {
+            try await IMAPClient.authenticate(
+                transport: transport,
+                securityMode: .implicitTLS,
+                email: "user@example.com",
+                quotedEmail: "\"user@example.com\"",
+                quotedPassword: "\"secret\"",
+                hostDescription: "imap.example.com:993"
+            )
+        }
+    }
+}
+
