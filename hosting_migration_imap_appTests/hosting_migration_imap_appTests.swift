@@ -157,4 +157,414 @@ struct MigrationAccountStoreTests {
         #expect(reloaded.accounts.isEmpty)
         #expect(MigrationAccountStore(directoryURL: directory).accounts.isEmpty)
     }
+
+    @Test func switchingAccountsFileReloadsAccounts() throws {
+        let first = makeTemporaryDirectory()
+        let second = makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: first)
+            try? FileManager.default.removeItem(at: second)
+        }
+
+        let store = MigrationAccountStore(directoryURL: first)
+        var account = MigrationAccount()
+        account.sourceAccount.email = "first@source.example.com"
+        store.add(account)
+        #expect(store.accounts.count == 1)
+
+        store.setAccountsFileURL(second.appendingPathComponent("accounts.json"))
+        #expect(store.accounts.isEmpty)
+    }
+
+    @Test func failedSaveRecordsErrorWithoutCrashing() throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        // Use a regular file as a parent directory so creating the directory fails.
+        let blockingFile = directory.appendingPathComponent("blocker")
+        try Data("not a directory".utf8).write(to: blockingFile)
+
+        let store = MigrationAccountStore(fileURL: blockingFile.appendingPathComponent("accounts.json"))
+        var account = MigrationAccount()
+        account.sourceAccount.email = "user@source.example.com"
+        store.add(account)
+
+        #expect(store.accounts.count == 1)
+        #expect(store.lastSaveError != nil)
+    }
+
+    @Test func failedSaveRetriesWithURLFromPermissionHandler() throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let blockingFile = directory.appendingPathComponent("blocker")
+        try Data("not a directory".utf8).write(to: blockingFile)
+
+        let store = MigrationAccountStore(fileURL: blockingFile.appendingPathComponent("accounts.json"))
+        let accessibleFile = directory.appendingPathComponent("allowed/accounts.json")
+        var requestedURL: URL?
+
+        store.onSavePermissionDenied = { url, _ in
+            requestedURL = url
+            return accessibleFile
+        }
+
+        var account = MigrationAccount()
+        account.sourceAccount.email = "retry@source.example.com"
+        store.add(account)
+
+        #expect(requestedURL == blockingFile.appendingPathComponent("accounts.json"))
+        #expect(store.lastSaveError == nil)
+        #expect(store.fileURL == accessibleFile)
+        let reloaded = MigrationAccountStore(fileURL: accessibleFile)
+        #expect(reloaded.accounts.map(\.sourceAccount.email) == ["retry@source.example.com"])
+    }
+
+    @Test func failedSaveWithoutPermissionHandlerKeepsInMemoryAccountsAndError() throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let blockingFile = directory.appendingPathComponent("blocker")
+        try Data("not a directory".utf8).write(to: blockingFile)
+
+        let store = MigrationAccountStore(fileURL: blockingFile.appendingPathComponent("accounts.json"))
+        store.onSavePermissionDenied = { _, _ in nil }
+
+        var account = MigrationAccount()
+        account.sourceAccount.email = "unsaved@source.example.com"
+        store.add(account)
+
+        #expect(store.accounts.count == 1)
+        #expect(store.lastSaveError != nil)
+        store.clearLastSaveError()
+        #expect(store.lastSaveError == nil)
+    }
+
+    @Test func prepareAccessHookRunsWhenSwitchingFiles() throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = MigrationAccountStore(directoryURL: directory)
+        var preparedURLs: [URL] = []
+        store.onPrepareAccess = { url in preparedURLs.append(url) }
+
+        let newURL = directory.appendingPathComponent("other/accounts.json")
+        store.setAccountsFileURL(newURL)
+        #expect(preparedURLs == [newURL])
+    }
 }
+
+struct MigrationAccountStorePathTests {
+    private let home = URL(fileURLWithPath: "/Users/jeanphilippemaquestiaux", isDirectory: true)
+
+    @Test func defaultsToHomeDirectoryWhenNoParameterIsGiven() {
+        let url = MigrationAccountStore.resolveAccountsFileURL(
+            arguments: ["/path/to/App"],
+            homeDirectoryURL: home
+        )
+        #expect(url == home.appendingPathComponent("accounts.json"))
+    }
+
+    @Test func firstParameterCanBeADirectory() {
+        let url = MigrationAccountStore.resolveAccountsFileURL(
+            arguments: ["/path/to/App", "/tmp/migration-test", "--unused"],
+            homeDirectoryURL: home
+        )
+        #expect(url == URL(fileURLWithPath: "/tmp/migration-test/accounts.json"))
+    }
+
+    @Test func firstParameterCanBeAnExplicitJSONFile() {
+        let url = MigrationAccountStore.resolveAccountsFileURL(
+            arguments: ["/path/to/App", "/tmp/custom/accounts.json"],
+            homeDirectoryURL: home
+        )
+        #expect(url == URL(fileURLWithPath: "/tmp/custom/accounts.json"))
+    }
+
+    @Test func skipsLeadingFlagArguments() {
+        let url = MigrationAccountStore.resolveAccountsFileURL(
+            arguments: ["/path/to/App", "-someFlag", "/tmp/migration-test"],
+            homeDirectoryURL: home
+        )
+        #expect(url == URL(fileURLWithPath: "/tmp/migration-test/accounts.json"))
+    }
+
+    @Test func ignoresXcodeDebugFlagsAndTheirValues() {
+        let url = MigrationAccountStore.resolveAccountsFileURL(
+            arguments: [
+                "/path/to/App",
+                "-NSDocumentRevisionsDebugMode", "YES",
+                "-ApplePersistenceIgnoreStateQuietly", "YES",
+                "/tmp/migration-test"
+            ],
+            homeDirectoryURL: home
+        )
+        #expect(url == URL(fileURLWithPath: "/tmp/migration-test/accounts.json"))
+    }
+}
+
+@MainActor
+struct AppParametersStoreTests {
+    private func makeDefaults() throws -> UserDefaults {
+        try #require(UserDefaults(suiteName: "AppParametersStoreTests-\(UUID().uuidString)"))
+    }
+
+    @Test func defaultsToHomeDirectory() throws {
+        let home = URL(fileURLWithPath: "/Users/jeanphilippemaquestiaux", isDirectory: true)
+        let parameters = AppParametersStore(
+            defaults: try makeDefaults(),
+            launchArguments: ["/path/to/App"],
+            homeDirectoryURL: home
+        )
+        #expect(parameters.accountsLocation == home.path)
+        #expect(parameters.effectiveAccountsFileURL == home.appendingPathComponent("accounts.json"))
+        #expect(!parameters.isOverriddenByLaunchArgument)
+    }
+
+    @Test func savingAccountsLocationPersistsAcrossReloads() throws {
+        let defaults = try makeDefaults()
+        let home = URL(fileURLWithPath: "/Users/jeanphilippemaquestiaux", isDirectory: true)
+        let parameters = AppParametersStore(
+            defaults: defaults,
+            launchArguments: ["/path/to/App"],
+            homeDirectoryURL: home
+        )
+        parameters.accountsLocation = "/tmp/migration-data"
+        #expect(parameters.effectiveAccountsFileURL == URL(fileURLWithPath: "/tmp/migration-data/accounts.json"))
+
+        let reloaded = AppParametersStore(
+            defaults: defaults,
+            launchArguments: ["/path/to/App"],
+            homeDirectoryURL: home
+        )
+        #expect(reloaded.accountsLocation == "/tmp/migration-data")
+        reloaded.resetAccountsLocationToDefault()
+        #expect(reloaded.accountsLocation == home.path)
+    }
+
+    @Test func launchArgumentOverridesSavedLocation() throws {
+        let parameters = AppParametersStore(
+            defaults: try makeDefaults(),
+            launchArguments: ["/path/to/App", "/tmp/launch-dir"],
+            homeDirectoryURL: URL(fileURLWithPath: "/Users/jeanphilippemaquestiaux", isDirectory: true)
+        )
+        #expect(parameters.isOverriddenByLaunchArgument)
+        #expect(parameters.launchAccountsLocation == "/tmp/launch-dir")
+        #expect(parameters.effectiveAccountsFileURL == URL(fileURLWithPath: "/tmp/launch-dir/accounts.json"))
+    }
+
+    @Test func defaultUsesRealUserRootInsteadOfSandboxContainer() throws {
+        #expect(AppParametersStore.realUserHomeDirectoryURL().path == "/Users/jeanphilippemaquestiaux")
+        let parameters = AppParametersStore(
+            defaults: try makeDefaults(),
+            launchArguments: ["/path/to/App", "-NSDocumentRevisionsDebugMode", "YES"]
+        )
+        #expect(!parameters.isOverriddenByLaunchArgument)
+        #expect(parameters.accountsLocation == "/Users/jeanphilippemaquestiaux")
+        #expect(parameters.effectiveAccountsFileURL == URL(fileURLWithPath: "/Users/jeanphilippemaquestiaux/accounts.json"))
+    }
+
+    private func makeTemporaryDirectory() -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AppParametersStoreTests-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    private func writeAccounts(_ emails: [String], to fileURL: URL) throws {
+        let accounts = emails.map { email -> MigrationAccount in
+            var account = MigrationAccount()
+            account.sourceAccount.email = email
+            return account
+        }
+        let data = try JSONEncoder().encode(accounts)
+        try FileManager.default.createDirectory(
+            at: fileURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try data.write(to: fileURL)
+    }
+
+    @Test func startupChecksDefaultLocationBeforePreferencesPath() throws {
+        let home = makeTemporaryDirectory()
+        let preferencesDirectory = makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: home)
+            try? FileManager.default.removeItem(at: preferencesDirectory)
+        }
+
+        let defaultFile = home.appendingPathComponent("accounts.json")
+        let preferencesFile = preferencesDirectory.appendingPathComponent("accounts.json")
+        try writeAccounts(["default@example.com"], to: defaultFile)
+        try writeAccounts(["preferences@example.com"], to: preferencesFile)
+
+        let parameters = AppParametersStore(
+            defaults: try makeDefaults(),
+            launchArguments: ["/path/to/App"],
+            homeDirectoryURL: home
+        )
+        parameters.accountsLocation = preferencesDirectory.path
+
+        let resolvedURL = parameters.startupAccountsFileURL()
+        #expect(resolvedURL == defaultFile)
+        let store = MigrationAccountStore(fileURL: resolvedURL)
+        #expect(store.accounts.map(\.sourceAccount.email) == ["default@example.com"])
+    }
+
+    @Test func startupChecksPreferencesPathWhenDefaultFileDoesNotExist() throws {
+        let home = makeTemporaryDirectory()
+        let preferencesDirectory = makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: home)
+            try? FileManager.default.removeItem(at: preferencesDirectory)
+        }
+
+        let preferencesFile = preferencesDirectory.appendingPathComponent("accounts.json")
+        try writeAccounts(["preferences@example.com"], to: preferencesFile)
+
+        let parameters = AppParametersStore(
+            defaults: try makeDefaults(),
+            launchArguments: ["/path/to/App"],
+            homeDirectoryURL: home
+        )
+        parameters.accountsLocation = preferencesDirectory.path
+
+        let resolvedURL = parameters.startupAccountsFileURL()
+        #expect(resolvedURL == preferencesFile)
+        let store = MigrationAccountStore(fileURL: resolvedURL)
+        #expect(store.accounts.map(\.sourceAccount.email) == ["preferences@example.com"])
+    }
+
+    @Test func startupFallsBackToDefaultLocationWhenPreferencesFileDoesNotExist() throws {
+        let home = makeTemporaryDirectory()
+        let preferencesDirectory = makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: home)
+            try? FileManager.default.removeItem(at: preferencesDirectory)
+        }
+
+        let defaultFile = home.appendingPathComponent("accounts.json")
+        try writeAccounts(["default@example.com"], to: defaultFile)
+
+        let parameters = AppParametersStore(
+            defaults: try makeDefaults(),
+            launchArguments: ["/path/to/App"],
+            homeDirectoryURL: home
+        )
+        parameters.accountsLocation = preferencesDirectory.appendingPathComponent("missing").path
+
+        let resolvedURL = parameters.startupAccountsFileURL()
+        #expect(resolvedURL == defaultFile)
+        let store = MigrationAccountStore(fileURL: resolvedURL)
+        #expect(store.accounts.map(\.sourceAccount.email) == ["default@example.com"])
+    }
+
+    @Test func startupLoadsDefaultLocationWhenNoPreferencesPathIsSaved() throws {
+        let home = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+
+        let defaultFile = home.appendingPathComponent("accounts.json")
+        try writeAccounts(["default@example.com"], to: defaultFile)
+
+        let parameters = AppParametersStore(
+            defaults: try makeDefaults(),
+            launchArguments: ["/path/to/App"],
+            homeDirectoryURL: home
+        )
+
+        #expect(parameters.startupAccountsFileURL() == defaultFile)
+        let store = MigrationAccountStore(fileURL: parameters.startupAccountsFileURL())
+        #expect(store.accounts.map(\.sourceAccount.email) == ["default@example.com"])
+    }
+
+    @Test func startupSupportsExplicitJSONFilePathInPreferences() throws {
+        let home = makeTemporaryDirectory()
+        let preferencesDirectory = makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: home)
+            try? FileManager.default.removeItem(at: preferencesDirectory)
+        }
+
+        let customFile = preferencesDirectory.appendingPathComponent("custom-accounts.json")
+        try writeAccounts(["custom@example.com"], to: customFile)
+
+        let parameters = AppParametersStore(
+            defaults: try makeDefaults(),
+            launchArguments: ["/path/to/App"],
+            homeDirectoryURL: home
+        )
+        parameters.accountsLocation = customFile.path
+
+        #expect(parameters.startupAccountsFileURL() == customFile)
+    }
+
+    @Test func startupUsesPreferredLocationWhenNeitherFileExists() throws {
+        let home = makeTemporaryDirectory()
+        let preferencesDirectory = makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: home)
+            try? FileManager.default.removeItem(at: preferencesDirectory)
+        }
+
+        let parameters = AppParametersStore(
+            defaults: try makeDefaults(),
+            launchArguments: ["/path/to/App"],
+            homeDirectoryURL: home
+        )
+        parameters.accountsLocation = preferencesDirectory.path
+
+        let expected = preferencesDirectory.appendingPathComponent("accounts.json")
+        #expect(parameters.startupAccountsFileURL() == expected)
+    }
+
+    @Test func startupLaunchArgumentTakesPrecedenceOverPreferencesAndDefault() throws {
+        let home = makeTemporaryDirectory()
+        let launchDirectory = makeTemporaryDirectory()
+        let preferencesDirectory = makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: home)
+            try? FileManager.default.removeItem(at: launchDirectory)
+            try? FileManager.default.removeItem(at: preferencesDirectory)
+        }
+
+        try writeAccounts(["default@example.com"], to: home.appendingPathComponent("accounts.json"))
+
+        let parameters = AppParametersStore(
+            defaults: try makeDefaults(),
+            launchArguments: ["/path/to/App", launchDirectory.path],
+            homeDirectoryURL: home
+        )
+        parameters.accountsLocation = preferencesDirectory.path
+
+        #expect(parameters.startupAccountsFileURL() == launchDirectory.appendingPathComponent("accounts.json"))
+    }
+
+    @Test func securityScopedBookmarkIsPersistedAndResolvedAcrossStores() throws {
+        let defaults = try makeDefaults()
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let fileURL = directory.appendingPathComponent("accounts.json")
+        try writeAccounts(["bookmark@example.com"], to: fileURL)
+
+        let parameters = AppParametersStore(
+            defaults: defaults,
+            launchArguments: ["/path/to/App"],
+            homeDirectoryURL: directory
+        )
+        parameters.saveBookmark(for: fileURL)
+        #expect(defaults.data(forKey: AppParametersStore.accountsBookmarkKey) != nil)
+
+        let reloaded = AppParametersStore(
+            defaults: defaults,
+            launchArguments: ["/path/to/App"],
+            homeDirectoryURL: directory
+        )
+        reloaded.prepareFileAccess(at: fileURL)
+
+        // Preparing access for an unrelated path should leave the stored bookmark untouched.
+        reloaded.prepareFileAccess(at: URL(fileURLWithPath: "/tmp/unrelated/accounts.json"))
+        #expect(defaults.data(forKey: AppParametersStore.accountsBookmarkKey) != nil)
+    }
+}
+
