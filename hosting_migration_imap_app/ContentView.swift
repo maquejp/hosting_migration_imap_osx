@@ -11,20 +11,25 @@ import SwiftUI
 struct ContentView: View {
     @State private var accounts = AccountsController()
     @State private var screen: Screen = .list
-    @State private var editingAccount: MigrationAccount?
-    @State private var comparisonAccounts: [MigrationAccount] = []
-    @State private var showProceedConfirmation = false
+    @State private var pendingProceedAccount: MigrationAccount?
 
     private enum Screen {
         case list
-        case editor
-        case steps
-        case comparison
+        case editor(MigrationAccount?)
+        case steps(MigrationAccount)
+        case comparison(MigrationAccount)
         case parameters
     }
 
-    private var readyAccounts: [MigrationAccount] {
-        accounts.readyAccounts
+    private var isProceedConfirmationPresented: Binding<Bool> {
+        Binding(
+            get: { pendingProceedAccount != nil },
+            set: { isPresented in
+                if !isPresented {
+                    pendingProceedAccount = nil
+                }
+            }
+        )
     }
 
     var body: some View {
@@ -33,34 +38,35 @@ struct ContentView: View {
             case .list:
                 AccountListView(
                     accounts: accounts.accounts,
+                    selectedAccountID: $accounts.selectedAccountID,
                     fileURL: accounts.fileURL,
                     onAddAccount: { openEditor() },
                     onEditAccount: openEditor,
                     onDeleteAccount: accounts.deleteAccount,
                     onDeleteAccounts: accounts.deleteAccounts,
                     onOpenParameters: { screen = .parameters },
-                    onProceed: { showProceedConfirmation = true }
+                    onProceed: {
+                        pendingProceedAccount = accounts.selectedReadyAccount
+                    }
                 )
-            case .editor:
+            case .editor(let editingAccount):
                 MigrationAccountEditorView(account: editingAccount) { saved in
                     accounts.saveAccount(saved)
                     showList()
                 } onCancel: {
                     showList()
                 }
-            case .steps:
+            case .steps(let account):
                 MigrationStepsView(
-                    accounts: readyAccounts,
+                    account: account,
                     onBack: { showList() },
-                    onCompareFolders: { authenticated in
-                        comparisonAccounts = authenticated
-                        screen = .comparison
+                    onCompareFolders: {
+                        screen = .comparison(account)
                     }
                 )
-            case .comparison:
+            case .comparison(let account):
                 FolderComparisonView(
-                    accounts: comparisonAccounts,
-                    onBackToSteps: { screen = .steps },
+                    account: account,
                     onBackToAccounts: { showList() }
                 )
             case .parameters:
@@ -78,24 +84,26 @@ struct ContentView: View {
         } message: {
             Text("\(accounts.saveErrorMessage ?? "")\n\nYour changes are only kept in memory until they can be saved to disk.")
         }
-        .alert("Start Migration?", isPresented: $showProceedConfirmation) {
+        .alert(
+            "Start Migration?",
+            isPresented: isProceedConfirmationPresented,
+            presenting: pendingProceedAccount
+        ) { account in
             Button("Cancel", role: .cancel) {}
-            Button("Continue") {
-                screen = .steps
+            Button("Validate") {
+                screen = .steps(account)
             }
-        } message: {
-            Text("Do you want to continue with \(readyAccounts.count) ready account\(readyAccounts.count == 1 ? "" : "s")? The migration steps will be shown next.")
+        } message: { account in
+            Text("Do you want to continue with \(account.displayName) (→ \(account.destinationSummary))? The connectivity check will run next.")
         }
     }
 
     private func openEditor(for account: MigrationAccount? = nil) {
-        editingAccount = account
-        screen = .editor
+        screen = .editor(account)
     }
 
     private func showList() {
-        editingAccount = nil
-        comparisonAccounts = []
+        pendingProceedAccount = nil
         screen = .list
     }
 }

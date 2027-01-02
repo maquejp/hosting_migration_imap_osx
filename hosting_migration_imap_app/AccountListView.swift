@@ -7,9 +7,10 @@
 
 import SwiftUI
 
-/// Screen showing the configured migration accounts, storage location, and Proceed action.
+/// Screen showing the configured migration accounts, single-account selection, storage location, and Proceed action.
 struct AccountListView: View {
     let accounts: [MigrationAccount]
+    @Binding var selectedAccountID: UUID?
     let fileURL: URL
     let onAddAccount: () -> Void
     let onEditAccount: (MigrationAccount) -> Void
@@ -18,9 +19,16 @@ struct AccountListView: View {
     let onOpenParameters: () -> Void
     let onProceed: () -> Void
 
-    /// The accounts with complete, valid configuration.
-    private var readyAccounts: [MigrationAccount] {
-        accounts.filter { $0.isReady }
+    /// The currently selected account, if any.
+    private var selectedAccount: MigrationAccount? {
+        guard let selectedAccountID else { return nil }
+        return accounts.first { $0.id == selectedAccountID }
+    }
+
+    /// The currently selected account when it has complete, valid configuration.
+    private var selectedReadyAccount: MigrationAccount? {
+        guard let account = selectedAccount, account.isReady else { return nil }
+        return account
     }
 
     var body: some View {
@@ -34,7 +42,7 @@ struct AccountListView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Migration Accounts")
                             .font(.headline)
-                        Text("Add the accounts you want to migrate. Each account defines a source mailbox and a destination mailbox.")
+                        Text("Select the account you want to migrate. Accounts are processed one at a time.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -84,28 +92,39 @@ struct AccountListView: View {
                 Button("Proceed", action: onProceed)
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(readyAccounts.isEmpty)
+                    .disabled(selectedReadyAccount == nil)
+                    .help(proceedHelpText)
             }
             .padding(24)
         }
     }
 
     private var accountsList: some View {
-        List {
+        List(selection: $selectedAccountID) {
             ForEach(accounts) { account in
                 AccountRowView(
                     account: account,
+                    isSelected: account.id == selectedAccountID,
                     onEdit: { onEditAccount(account) },
                     onDelete: { onDeleteAccount(account) }
                 )
-                .contextMenu {
-                    Button("Edit") { onEditAccount(account) }
-                    Button("Delete", role: .destructive) { onDeleteAccount(account) }
-                }
+                .tag(account.id)
             }
             .onDelete(perform: onDeleteAccounts)
         }
         .listStyle(.inset)
+        .contextMenu(forSelectionType: UUID.self) { ids in
+            if let id = ids.first, let account = accounts.first(where: { $0.id == id }) {
+                Button("Edit") { onEditAccount(account) }
+                Button("Delete", role: .destructive) { onDeleteAccount(account) }
+            } else {
+                Button("Add account", action: onAddAccount)
+            }
+        } primaryAction: { ids in
+            if let id = ids.first, let account = accounts.first(where: { $0.id == id }) {
+                onEditAccount(account)
+            }
+        }
     }
 
     private var emptyStateView: some View {
@@ -131,14 +150,25 @@ struct AccountListView: View {
     }
 
     private var footerStatusText: String {
-        let count = accounts.count
-        let ready = readyAccounts.count
-        if count == 0 {
+        if accounts.isEmpty {
             return "No accounts configured."
-        } else if ready == count {
-            return "\(count) account\(count == 1 ? "" : "s") ready to migrate."
-        } else {
-            return "\(ready) of \(count) account\(count == 1 ? "" : "s") ready to migrate."
         }
+        guard let selectedAccount else {
+            return "Select an account to migrate (\(accounts.count) configured)."
+        }
+        if selectedAccount.isReady {
+            return "Selected: \(selectedAccount.displayName) — ready to migrate."
+        }
+        return "Selected: \(selectedAccount.displayName) — incomplete configuration."
+    }
+
+    private var proceedHelpText: String {
+        if let selectedReadyAccount {
+            return "Start migration steps for \(selectedReadyAccount.displayName)"
+        }
+        if selectedAccount != nil {
+            return "Complete the selected account configuration before proceeding"
+        }
+        return "Select a ready account to proceed"
     }
 }

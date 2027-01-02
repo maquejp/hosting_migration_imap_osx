@@ -28,67 +28,47 @@ enum FolderComparisonLoadError: LocalizedError, Sendable {
     }
 }
 
-/// Read-only IMAP folder comparison screen showing aligned source and destination folder hierarchies.
+/// Read-only IMAP folder comparison screen showing aligned source and destination folder hierarchies for one account.
 @MainActor
 struct FolderComparisonView: View {
-    let accounts: [MigrationAccount]
-    let onBackToSteps: () -> Void
+    let account: MigrationAccount
     let onBackToAccounts: () -> Void
+    let onNext: () -> Void
     private let loader: FolderComparisonLoader
 
-    @State private var selectedAccountID: UUID
-    @State private var comparisonByAccountID: [UUID: FolderComparisonResult] = [:]
-    @State private var errorByAccountID: [UUID: String] = [:]
-    @State private var isLoading = false
-    @State private var loadTrigger = LoadTrigger(accountID: UUID(), token: UUID(), forceReload: false)
+    @State private var result: FolderComparisonResult?
+    @State private var errorMessage: String?
+    @State private var isLoading = true
+    @State private var loadToken = UUID()
     @State private var showDifferencesOnly = false
     @State private var collapsedFolderIDs: Set<String> = []
 
-    private struct LoadTrigger: Equatable {
-        let accountID: UUID
-        let token: UUID
-        let forceReload: Bool
-    }
-
     init(
-        accounts: [MigrationAccount],
-        onBackToSteps: @escaping () -> Void,
+        account: MigrationAccount,
         onBackToAccounts: @escaping () -> Void,
+        onNext: @escaping () -> Void = {},
         loader: @escaping FolderComparisonLoader = FolderComparisonView.liveLoader
     ) {
-        self.accounts = accounts
-        self.onBackToSteps = onBackToSteps
+        self.account = account
         self.onBackToAccounts = onBackToAccounts
+        self.onNext = onNext
         self.loader = loader
-        let firstID = accounts.first?.id ?? UUID()
-        _selectedAccountID = State(initialValue: firstID)
-        _loadTrigger = State(initialValue: LoadTrigger(accountID: firstID, token: UUID(), forceReload: false))
     }
 
-    private var selectedAccount: MigrationAccount? {
-        accounts.first(where: { $0.id == selectedAccountID }) ?? accounts.first
-    }
-
-    private var currentResult: FolderComparisonResult? {
-        guard let account = selectedAccount else { return nil }
-        return comparisonByAccountID[account.id]
-    }
-
-    private var currentError: String? {
-        guard let account = selectedAccount else { return nil }
-        return errorByAccountID[account.id]
+    private var canProceedToNext: Bool {
+        !isLoading && result != nil && errorMessage == nil
     }
 
     private var visibleRows: [FolderComparisonRow] {
-        guard let currentResult else { return [] }
-        return currentResult.visibleRows(
+        guard let result else { return [] }
+        return result.visibleRows(
             differencesOnly: showDifferencesOnly,
             collapsedIDs: collapsedFolderIDs
         )
     }
 
     private var hasAnyExpandableFolders: Bool {
-        currentResult?.rows.contains(where: \.hasChildren) == true
+        result?.rows.contains(where: \.hasChildren) == true
     }
 
     var body: some View {
@@ -100,12 +80,12 @@ struct FolderComparisonView: View {
             VStack(alignment: .leading, spacing: 14) {
                 headerSection
 
-                if let result = currentResult {
+                if let result {
                     summaryBar(summary: result.summary)
                 }
 
-                if let error = currentError {
-                    errorBanner(message: error)
+                if let errorMessage {
+                    errorBanner(message: errorMessage)
                 }
 
                 comparisonContent
@@ -118,12 +98,8 @@ struct FolderComparisonView: View {
             footerSection
         }
         .appWindowFrame()
-        .onChange(of: selectedAccountID) { _, newID in
-            collapsedFolderIDs = []
-            loadTrigger = LoadTrigger(accountID: newID, token: UUID(), forceReload: false)
-        }
-        .task(id: loadTrigger) {
-            await loadSelectedAccount(forceReload: loadTrigger.forceReload)
+        .task(id: loadToken) {
+            await loadFolders()
         }
     }
 
@@ -145,28 +121,12 @@ struct FolderComparisonView: View {
                         .help("Uses IMAP LIST and STATUS MESSAGES only. Neither server is modified.")
                 }
 
-                if let account = selectedAccount {
-                    Text("\(account.displayName) → \(account.destinationSummary)")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("No authenticated accounts available to compare.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
+                Text("\(account.displayName) → \(account.destinationSummary)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
 
             Spacer()
-
-            if accounts.count > 1 {
-                Picker("Account", selection: $selectedAccountID) {
-                    ForEach(accounts) { account in
-                        Text(account.displayName).tag(account.id)
-                    }
-                }
-                .labelsHidden()
-                .frame(maxWidth: 240)
-            }
 
             Button {
                 triggerRefresh()
@@ -174,7 +134,7 @@ struct FolderComparisonView: View {
                 Label("Refresh", systemImage: "arrow.clockwise")
             }
             .keyboardShortcut("r", modifiers: .command)
-            .disabled(isLoading || selectedAccount == nil)
+            .disabled(isLoading)
             .help("Re-authenticate and re-fetch folders and message counts from both servers")
         }
     }
@@ -264,14 +224,10 @@ struct FolderComparisonView: View {
 
     @ViewBuilder
     private var comparisonContent: some View {
-        if let account = selectedAccount {
-            if let result = currentResult {
-                comparisonTable(account: account, result: result)
-            } else if isLoading {
-                loadingStateView(account: account)
-            } else {
-                emptyFailurePlaceholder
-            }
+        if let result {
+            comparisonTable(account: account, result: result)
+        } else if isLoading {
+            loadingStateView(account: account)
         } else {
             emptyFailurePlaceholder
         }
@@ -431,7 +387,7 @@ struct FolderComparisonView: View {
                 Text("Refreshing folder comparison (read-only)…")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-            } else if let result = currentResult {
+            } else if let result {
                 Text(footerSummaryText(for: result))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -443,8 +399,14 @@ struct FolderComparisonView: View {
 
             Spacer()
 
-            Button("Back to Steps", action: onBackToSteps)
             Button("Back to Accounts", action: onBackToAccounts)
+                .disabled(isLoading)
+
+            Button("Next", action: onNext)
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!canProceedToNext)
+                .help("Proceed to the next migration step")
         }
         .padding(24)
     }
@@ -459,8 +421,8 @@ struct FolderComparisonView: View {
     }
 
     private func triggerRefresh() {
-        guard let account = selectedAccount else { return }
-        loadTrigger = LoadTrigger(accountID: account.id, token: UUID(), forceReload: true)
+        isLoading = true
+        loadToken = UUID()
     }
 
     private func toggleCollapse(_ id: String) {
@@ -472,33 +434,28 @@ struct FolderComparisonView: View {
     }
 
     private func toggleExpandAll() {
-        guard let currentResult else { return }
+        guard let result else { return }
         if collapsedFolderIDs.isEmpty {
-            collapsedFolderIDs = Set(currentResult.rows.filter(\.hasChildren).map(\.id))
+            collapsedFolderIDs = Set(result.rows.filter(\.hasChildren).map(\.id))
         } else {
             collapsedFolderIDs = []
         }
     }
 
-    private func loadSelectedAccount(forceReload: Bool) async {
-        guard let account = selectedAccount else { return }
-        if !forceReload, comparisonByAccountID[account.id] != nil {
-            return
-        }
-
+    private func loadFolders() async {
         isLoading = true
-        errorByAccountID[account.id] = nil
+        errorMessage = nil
         defer { isLoading = false }
 
         do {
-            let result = try await loader(account)
+            let loaded = try await loader(account)
             guard !Task.isCancelled else { return }
-            comparisonByAccountID[account.id] = result
-            errorByAccountID[account.id] = nil
+            result = loaded
+            errorMessage = nil
         } catch {
             guard !Task.isCancelled else { return }
             let description = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            errorByAccountID[account.id] = description
+            errorMessage = description
         }
     }
 
@@ -876,8 +833,7 @@ private struct FolderComparisonRowView: View {
     ]
 
     return FolderComparisonView(
-        accounts: [account],
-        onBackToSteps: {},
+        account: account,
         onBackToAccounts: {},
         loader: { _ in
             FolderComparisonBuilder.build(

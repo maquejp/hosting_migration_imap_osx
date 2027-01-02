@@ -79,44 +79,42 @@ struct MigrationStep: Identifiable, Equatable {
     var status: MigrationStepStatus = .pending
 }
 
-/// Displays the list of migration steps and runs IMAP connection and authentication checks.
+/// Displays the list of migration steps and runs IMAP connection and authentication checks for one account.
 @MainActor
 struct MigrationStepsView: View {
-    let accounts: [MigrationAccount]
+    let account: MigrationAccount
     let onBack: () -> Void
-    let onCompareFolders: ([MigrationAccount]) -> Void
+    let onCompareFolders: () -> Void
 
     @State private var steps: [MigrationStep]
-    @State private var isRunning = false
+    @State private var isRunning = true
     @State private var runID = UUID()
 
     init(
-        accounts: [MigrationAccount],
+        account: MigrationAccount,
         onBack: @escaping () -> Void,
-        onCompareFolders: @escaping ([MigrationAccount]) -> Void = { _ in }
+        onCompareFolders: @escaping () -> Void = {}
     ) {
-        self.accounts = accounts
+        self.account = account
         self.onBack = onBack
         self.onCompareFolders = onCompareFolders
-        _steps = State(initialValue: Self.makeSteps(for: accounts))
+        _steps = State(initialValue: Self.makeSteps(for: account))
     }
 
-    private static func makeSteps(for accounts: [MigrationAccount]) -> [MigrationStep] {
-        accounts.flatMap { account in
-            let endpoints: [(role: MigrationEndpointRole, title: String, connection: ServerConnection)] = [
-                (.source, "Test connection source", account.source),
-                (.destination, "Test connection destination", account.destination)
-            ]
-            return endpoints.map { endpoint in
-                let host = endpoint.connection.host.trimmingCharacters(in: .whitespacesAndNewlines)
-                return MigrationStep(
-                    id: "\(account.id.uuidString)-\(endpoint.role.rawValue)",
-                    accountID: account.id,
-                    role: endpoint.role,
-                    title: endpoint.title,
-                    target: "\(host):\(endpoint.connection.port)"
-                )
-            }
+    private static func makeSteps(for account: MigrationAccount) -> [MigrationStep] {
+        let endpoints: [(role: MigrationEndpointRole, title: String, connection: ServerConnection)] = [
+            (.source, "Test connection source", account.source),
+            (.destination, "Test connection destination", account.destination)
+        ]
+        return endpoints.map { endpoint in
+            let host = endpoint.connection.host.trimmingCharacters(in: .whitespacesAndNewlines)
+            return MigrationStep(
+                id: "\(account.id.uuidString)-\(endpoint.role.rawValue)",
+                accountID: account.id,
+                role: endpoint.role,
+                title: endpoint.title,
+                target: "\(host):\(endpoint.connection.port)"
+            )
         }
     }
 
@@ -132,12 +130,9 @@ struct MigrationStepsView: View {
         steps.filter(\.status.isFinished).count
     }
 
-    /// Accounts for which both source and destination authentication succeeded.
-    private var authenticatedAccounts: [MigrationAccount] {
-        accounts.filter { account in
-            let accountSteps = steps.filter { $0.accountID == account.id }
-            return accountSteps.count == 2 && accountSteps.allSatisfy(\.status.isSucceeded)
-        }
+    /// Whether both source and destination authentication succeeded for this account.
+    private var isAuthenticated: Bool {
+        steps.count == 2 && steps.allSatisfy(\.status.isSucceeded)
     }
 
     private var footerStatusText: String {
@@ -166,7 +161,7 @@ struct MigrationStepsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Migration Steps")
                         .font(.headline)
-                    Text("Connection and authentication checks for \(accounts.count) account\(accounts.count == 1 ? "" : "s").")
+                    Text("Connection and authentication checks for \(account.displayName) → \(account.destinationSummary).")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -187,19 +182,19 @@ struct MigrationStepsView: View {
                 Spacer()
 
                 Button("Back to Accounts", action: onBack)
+                    .disabled(isRunning)
 
                 Button("Run Again") {
+                    isRunning = true
                     runID = UUID()
                 }
                 .disabled(isRunning)
 
-                Button("Compare Folders") {
-                    onCompareFolders(authenticatedAccounts)
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-                .disabled(isRunning || authenticatedAccounts.isEmpty)
-                .help("Inspect and compare source and destination folders (read-only)")
+                Button("Next", action: onCompareFolders)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(isRunning || !isAuthenticated)
+                    .help("Proceed to folder comparison (read-only)")
             }
             .padding(24)
         }
@@ -211,11 +206,9 @@ struct MigrationStepsView: View {
 
     private var stepsList: some View {
         List {
-            ForEach(accounts) { account in
-                Section(account.displayName) {
-                    ForEach(steps.filter { $0.accountID == account.id }) { step in
-                        StepRowView(step: step)
-                    }
+            Section(account.displayName) {
+                ForEach(steps) { step in
+                    StepRowView(step: step)
                 }
             }
         }
@@ -223,7 +216,6 @@ struct MigrationStepsView: View {
     }
 
     private func runSteps() async {
-        guard !isRunning else { return }
         isRunning = true
         defer { isRunning = false }
 
@@ -234,10 +226,7 @@ struct MigrationStepsView: View {
         for index in steps.indices {
             guard !Task.isCancelled else { return }
 
-            let accountID = steps[index].accountID
             let role = steps[index].role
-
-            guard let account = accounts.first(where: { $0.id == accountID }) else { continue }
             let connection = role == .source ? account.source : account.destination
             let credentials = role == .source ? account.sourceAccount : account.destinationAccount
 
@@ -297,5 +286,5 @@ private struct StepRowView: View {
     account.destination = ServerConnection(host: "imap.dest.example.com", port: "993")
     account.sourceAccount = AccountCredentials(email: "user@source.example.com", password: "secret1")
     account.destinationAccount = AccountCredentials(email: "user@dest.example.com", password: "secret2")
-    return MigrationStepsView(accounts: [account], onBack: {})
+    return MigrationStepsView(account: account, onBack: {})
 }

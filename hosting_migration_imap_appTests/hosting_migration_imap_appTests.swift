@@ -1083,3 +1083,114 @@ struct FolderComparisonTests {
     }
 }
 
+@MainActor
+struct AccountsControllerSelectionTests {
+    private func makeTemporaryDirectory() -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AccountsControllerSelectionTests-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    private func makeDefaults() throws -> UserDefaults {
+        try #require(UserDefaults(suiteName: "AccountsControllerSelectionTests-\(UUID().uuidString)"))
+    }
+
+    private func makeReadyAccount(email: String) -> MigrationAccount {
+        var account = MigrationAccount()
+        account.source = ServerConnection(host: "imap.source.example.com", port: "993")
+        account.destination = ServerConnection(host: "imap.dest.example.com", port: "993")
+        account.sourceAccount = AccountCredentials(email: email, password: "secret1")
+        account.destinationAccount = AccountCredentials(email: email, password: "secret2")
+        return account
+    }
+
+    @Test func selectsFirstReadyAccountOnInitAndTracksManualSelection() throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        var incomplete = MigrationAccount()
+        incomplete.sourceAccount.email = "incomplete@example.com"
+        let firstReady = makeReadyAccount(email: "first@example.com")
+        let secondReady = makeReadyAccount(email: "second@example.com")
+
+        let fileURL = directory.appendingPathComponent("accounts.json")
+        try MigrationAccountStore.writeAccounts([incomplete, firstReady, secondReady], to: fileURL)
+
+        let parameters = AppParametersStore(
+            defaults: try makeDefaults(),
+            launchArguments: ["/path/to/App"],
+            homeDirectoryURL: directory
+        )
+        let store = MigrationAccountStore(fileURL: fileURL)
+        let controller = AccountsController(parameters: parameters, store: store)
+
+        #expect(controller.selectedAccountID == firstReady.id)
+        #expect(controller.selectedReadyAccount?.id == firstReady.id)
+
+        controller.selectedAccountID = secondReady.id
+        #expect(controller.selectedAccount?.id == secondReady.id)
+        #expect(controller.selectedReadyAccount?.id == secondReady.id)
+
+        controller.selectedAccountID = incomplete.id
+        #expect(controller.selectedAccount?.id == incomplete.id)
+        #expect(controller.selectedReadyAccount == nil)
+    }
+
+    @Test func savingAndDeletingAccountsReconcilesSelection() throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let parameters = AppParametersStore(
+            defaults: try makeDefaults(),
+            launchArguments: ["/path/to/App"],
+            homeDirectoryURL: directory
+        )
+        let store = MigrationAccountStore(directoryURL: directory)
+        let controller = AccountsController(parameters: parameters, store: store)
+        #expect(controller.selectedAccountID == nil)
+
+        let first = makeReadyAccount(email: "first@example.com")
+        let second = makeReadyAccount(email: "second@example.com")
+
+        controller.saveAccount(first)
+        #expect(controller.selectedAccountID == first.id)
+
+        controller.saveAccount(second)
+        #expect(controller.selectedAccountID == second.id)
+
+        controller.deleteAccount(second)
+        #expect(controller.selectedAccountID == first.id)
+
+        controller.deleteAccount(first)
+        #expect(controller.selectedAccountID == nil)
+    }
+
+    @Test func switchingAccountsFileReconcilesSelection() throws {
+        let firstDir = makeTemporaryDirectory()
+        let secondDir = makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: firstDir)
+            try? FileManager.default.removeItem(at: secondDir)
+        }
+
+        let firstAccount = makeReadyAccount(email: "first@example.com")
+        let otherAccount = makeReadyAccount(email: "other@example.com")
+        try MigrationAccountStore.writeAccounts([firstAccount], to: firstDir.appendingPathComponent("accounts.json"))
+        try MigrationAccountStore.writeAccounts([otherAccount], to: secondDir.appendingPathComponent("accounts.json"))
+
+        let parameters = AppParametersStore(
+            defaults: try makeDefaults(),
+            launchArguments: ["/path/to/App"],
+            homeDirectoryURL: firstDir
+        )
+        let store = MigrationAccountStore(directoryURL: firstDir)
+        let controller = AccountsController(parameters: parameters, store: store)
+        #expect(controller.selectedAccountID == firstAccount.id)
+
+        parameters.accountsLocation = secondDir.path
+        controller.syncAccountsFileURL()
+        #expect(controller.selectedAccountID == otherAccount.id)
+    }
+}
+
