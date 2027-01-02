@@ -13,7 +13,7 @@ import Observation
 @MainActor
 @Observable
 final class MigrationAccountStore {
-    static let fileName = "accounts.json"
+    nonisolated static let fileName = "accounts.json"
 
     private(set) var accounts: [MigrationAccount] = []
     private(set) var fileURL: URL
@@ -58,7 +58,7 @@ final class MigrationAccountStore {
     }
 
     /// Xcode-injected flags that consume the following argument as their value.
-    private static let valueTakingFlags: Set<String> = [
+    nonisolated private static let valueTakingFlags: Set<String> = [
         "-NSDocumentRevisionsDebugMode",
         "-ApplePersistenceIgnoreStateQuietly",
         "-AppleLanguages",
@@ -151,7 +151,7 @@ final class MigrationAccountStore {
     /// Writes accounts to disk. Passwords are encrypted by AccountCredentials before being written to the JSON file.
     func save() {
         do {
-            try writeAccounts(accounts, to: fileURL)
+            try Self.writeAccounts(accounts, to: fileURL, fileManager: fileManager)
             lastSaveError = nil
         } catch let initialError {
             // Outside the sandbox container, writing requires user-granted file access.
@@ -159,7 +159,7 @@ final class MigrationAccountStore {
                 do {
                     if let accessibleURL = try onSavePermissionDenied(fileURL, accounts) {
                         fileURL = accessibleURL
-                        try writeAccounts(accounts, to: fileURL)
+                        try Self.writeAccounts(accounts, to: fileURL, fileManager: fileManager)
                         lastSaveError = nil
                         return
                     }
@@ -174,12 +174,17 @@ final class MigrationAccountStore {
         }
     }
 
-    private func writeAccounts(_ accounts: [MigrationAccount], to url: URL) throws {
+    /// Writes accounts to a JSON file, creating its parent directory and restricting permissions to the user.
+    static func writeAccounts(
+        _ accounts: [MigrationAccount],
+        to url: URL,
+        fileManager: FileManager = .default
+    ) throws {
         let directory = url.deletingLastPathComponent()
         if !fileManager.fileExists(atPath: directory.path) {
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         }
-        let data = try Self.encodeAccounts(accounts)
+        let data = try encodeAccounts(accounts)
         try data.write(to: url, options: .atomic)
         try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }

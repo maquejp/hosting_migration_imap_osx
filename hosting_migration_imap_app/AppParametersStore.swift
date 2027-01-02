@@ -133,11 +133,7 @@ final class AppParametersStore {
 
         guard Self.bookmark(bookmarkedURL, covers: fileURL) else { return }
 
-        if !accessedSecurityScopedURLs.contains(where: { $0.standardizedFileURL == bookmarkedURL.standardizedFileURL }) {
-            if bookmarkedURL.startAccessingSecurityScopedResource() {
-                accessedSecurityScopedURLs.append(bookmarkedURL)
-            }
-        }
+        startAccessing(bookmarkedURL)
 
         if isStale {
             saveBookmark(for: bookmarkedURL)
@@ -160,15 +156,10 @@ final class AppParametersStore {
         guard panel.runModal() == .OK, let chosenURL = panel.url else { return nil }
 
         // Write immediately so the file exists on disk and can be bookmarked reliably.
-        try MigrationAccountStore.encodeAccounts(accounts).write(to: chosenURL, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: chosenURL.path)
+        try MigrationAccountStore.writeAccounts(accounts, to: chosenURL)
 
         saveBookmark(for: chosenURL)
-        if !accessedSecurityScopedURLs.contains(where: { $0.standardizedFileURL == chosenURL.standardizedFileURL }) {
-            if chosenURL.startAccessingSecurityScopedResource() {
-                accessedSecurityScopedURLs.append(chosenURL)
-            }
-        }
+        startAccessing(chosenURL)
 
         // Keep the saved location parameter in sync with the confirmed file.
         accountsLocation = chosenURL.lastPathComponent == MigrationAccountStore.fileName
@@ -176,6 +167,16 @@ final class AppParametersStore {
             : chosenURL.path
 
         return chosenURL
+    }
+
+    /// Starts security-scoped access once per URL and keeps it active for the app session.
+    private func startAccessing(_ url: URL) {
+        guard !accessedSecurityScopedURLs.contains(where: { $0.standardizedFileURL == url.standardizedFileURL }) else {
+            return
+        }
+        if url.startAccessingSecurityScopedResource() {
+            accessedSecurityScopedURLs.append(url)
+        }
     }
 
     private nonisolated static func bookmark(_ bookmarkedURL: URL, covers fileURL: URL) -> Bool {

@@ -16,9 +16,10 @@ struct ServerCardView: View {
     @Binding var connection: ServerConnection
     @State private var hasEditedHost = false
 
-    private var showHostError: Bool {
+    private var hostErrorMessage: String? {
         let trimmedHost = connection.host.trimmingCharacters(in: .whitespacesAndNewlines)
-        return hasEditedHost && !trimmedHost.isEmpty && !HostValidator.isValidHost(trimmedHost)
+        guard hasEditedHost, !trimmedHost.isEmpty, !HostValidator.isValidHost(trimmedHost) else { return nil }
+        return "Enter a valid domain name or IP address."
     }
 
     var body: some View {
@@ -29,29 +30,12 @@ struct ServerCardView: View {
                         .foregroundStyle(.secondary)
                         .gridColumnAlignment(.trailing)
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        TextField(hostPlaceholder, text: $connection.host)
-                            .textFieldStyle(.roundedBorder)
-                            .onChange(of: connection.host) { _, _ in
-                                // Validate while typing as soon as the user starts entering a value.
-                                hasEditedHost = true
-                            }
-                            .onSubmit {
-                                // Also mark as validated when the user commits the field.
-                                hasEditedHost = true
-                            }
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .stroke(showHostError ? Color.red : .clear, lineWidth: 2)
-                            }
-
-                        if showHostError {
-                            Label("Enter a valid domain name or IP address.", systemImage: "exclamationmark.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
+                    ValidatedTextField(
+                        placeholder: hostPlaceholder,
+                        text: $connection.host,
+                        errorMessage: hostErrorMessage,
+                        onEdit: { hasEditedHost = true }
+                    )
                 }
 
                 GridRow {

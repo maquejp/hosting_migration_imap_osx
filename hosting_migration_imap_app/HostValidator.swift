@@ -23,7 +23,7 @@ enum HostValidator {
             return true
         }
 
-        let pattern = #"^(?=.{1,253}.?$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?.)+[A-Za-z]{2,63}.?$"#
+        let pattern = #"^(?=.{1,253}\.?$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}\.?$"#
         return value.range(of: pattern, options: .regularExpression) != nil
     }
 

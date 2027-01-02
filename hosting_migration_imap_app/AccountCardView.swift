@@ -16,9 +16,10 @@ struct AccountCardView: View {
     @State private var hasEditedEmail = false
     @State private var isPasswordVisible = false
 
-    private var showEmailError: Bool {
+    private var emailErrorMessage: String? {
         let trimmedEmail = account.email.trimmingCharacters(in: .whitespacesAndNewlines)
-        return hasEditedEmail && !trimmedEmail.isEmpty && !EmailValidator.isValidEmail(trimmedEmail)
+        guard hasEditedEmail, !trimmedEmail.isEmpty, !EmailValidator.isValidEmail(trimmedEmail) else { return nil }
+        return "Enter a valid email address (e.g. user@example.com)."
     }
 
     var body: some View {
@@ -29,29 +30,12 @@ struct AccountCardView: View {
                         .foregroundStyle(.secondary)
                         .gridColumnAlignment(.trailing)
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        TextField("user@example.com", text: $account.email)
-                            .textFieldStyle(.roundedBorder)
-                            .onChange(of: account.email) { _, _ in
-                                // Validate while typing as soon as the user starts entering a value.
-                                hasEditedEmail = true
-                            }
-                            .onSubmit {
-                                // Also mark as validated when the user commits the field.
-                                hasEditedEmail = true
-                            }
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .stroke(showEmailError ? Color.red : .clear, lineWidth: 2)
-                            }
-
-                        if showEmailError {
-                            Label("Enter a valid email address (e.g. user@example.com).", systemImage: "exclamationmark.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
+                    ValidatedTextField(
+                        placeholder: "user@example.com",
+                        text: $account.email,
+                        errorMessage: emailErrorMessage,
+                        onEdit: { hasEditedEmail = true }
+                    )
                 }
 
                 GridRow {

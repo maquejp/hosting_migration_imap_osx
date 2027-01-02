@@ -23,7 +23,7 @@ struct HostValidatorTests {
     }
 
     @Test func rejectsInvalidHosts() {
-        for host in ["", "   ", "zzz", "imap.example.123", "-imap.example.com", "imap_.example.com", "999.999.999.999"] {
+        for host in ["", "   ", "zzz", "imap.example.123", "-imap.example.com", "imap_.example.com", "999.999.999.999", "imap example com", "imap/example/com", "a..b.com"] {
             #expect(!HostValidator.isValidHost(host), "Expected \(host) to be invalid")
         }
     }
